@@ -836,6 +836,7 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
   const [clientNameInput, setClientNameInput] = useState<string>('');
   const [savingProfile, setSavingProfile] = useState(false);
   const [personalShareUrl, setPersonalShareUrl] = useState<string | null>(null);
+  const [copiedPersonalShareUrl, setCopiedPersonalShareUrl] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [quotaContactPhone, setQuotaContactPhone] = useState<string | null>(null);
@@ -1216,6 +1217,18 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
       }
     }
     setInstallNotice(copy.installManualHint);
+  };
+
+  const handleCopyPersonalBookingLink = async () => {
+    if (!personalShareUrl || typeof window === 'undefined') return;
+    const fullUrl = new URL(personalShareUrl, window.location.origin).toString();
+    try {
+      await navigator.clipboard.writeText(fullUrl);
+      setCopiedPersonalShareUrl(true);
+      window.setTimeout(() => setCopiedPersonalShareUrl(false), 2500);
+    } catch {
+      setErrorMsg('Could not copy the link automatically. Open the booking page and copy its address.');
+    }
   };
 
   const handleSaveClientProfile = async () => {
@@ -2224,9 +2237,27 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
               {!isDemo && personalShareUrl && typeof window !== 'undefined' && !confirmedResult && (
                 <div className="rounded-xl border border-[#06B6D4]/50 bg-[#0D2138]/70 p-3 space-y-2">
                   <p className="text-[11px] text-[#7DD3FC]">{copy.detailsSavedMsg}</p>
+                  <p className="text-[10px] text-[#C9D1D9] leading-snug">Keep this personal link to return anytime, check services and prices, and book a future appointment.</p>
+                  <a
+                    href={new URL(personalShareUrl, window.location.origin).toString()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full min-h-[38px] rounded-lg border border-[#06B6D4]/50 bg-[#0D1117] hover:border-[#06B6D4] px-3 text-xs font-semibold text-[#06B6D4] flex items-center justify-center gap-1.5 transition"
+                  >
+                    <ExternalLink className="size-3.5" />
+                    <span>Open My Booking Page</span>
+                  </a>
                   <button
                     type="button"
-                    onClick={() => void handleInstallAppClick()}
+                    onClick={() => void handleCopyPersonalBookingLink()}
+                    className="w-full min-h-[38px] rounded-lg border border-[#30363D] bg-[#161B22] hover:border-[#06B6D4] px-3 text-xs font-semibold text-[#F0F6FC] flex items-center justify-center gap-1.5 transition"
+                  >
+                    <Copy className="size-3.5 text-[#06B6D4]" />
+                    <span>{copiedPersonalShareUrl ? copy.copiedBtn : 'Copy My Personal Booking Link'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleInstallAppClick()
                     className="w-full min-h-[38px] rounded-lg border border-[#30363D] bg-[#161B22] hover:border-[#06B6D4] px-3 text-xs font-semibold text-[#F0F6FC] flex items-center justify-center gap-1.5 transition"
                   >
                     <Download className="size-3.5 text-[#06B6D4]" />
