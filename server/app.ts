@@ -78,6 +78,7 @@ import {
   sanitizePhone,
   sanitizePlainText,
   setCustomerBrowserCookie,
+  signCustomerRecognizeToken,
   setSessionCookie,
   signSessionToken,
   verifyCustomerRecognizeToken,
@@ -90,6 +91,7 @@ import {
   assertProductionDatabaseReady,
   createPublicFlowSalonActor,
   derivePgActorFromAuthUser,
+  listRecentPublicQrRegistrationsFromPostgres,
   listSalonBookingsFromPostgres,
   syncSalonStylistsInPostgres,
   upsertPublicClientProfileInPostgres,
@@ -1465,6 +1467,46 @@ export function createApiApp(port = 3000): express.Express {
         }
         console.error('Failed to load authoritative salon bookings:', err);
         return res.status(503).json({ ok: false, error: 'Could not load salon bookings from persistent storage.' });
+      }
+    }
+  );
+
+  app.get(
+    '/api/salons/:salonId/qr-registrations',
+    requireAuth,
+    requireSalonTenantAccess(true),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const { salonId } = req.params;
+        const actor = derivePgActorFromAuthUser(req.authUser!, { targetSalonId: salonId });
+        const result = await listRecentPublicQrRegistrationsFromPostgres(salonId, actor);
+        if (!result) {
+          return res.status(503).json({
+            ok: false,
+            error: 'Persistent customer storage is unavailable. QR registrations cannot be loaded.',
+          });
+        }
+        if (!result.publicCode) {
+          return res.status(503).json({ ok: false, error: 'This salon does not have an active public booking code.' });
+        }
+        const registrations = result.registrations.map((client) => {
+          const token = signCustomerRecognizeToken({
+            salonId,
+            publicCode: result.publicCode,
+            clientId: client.id,
+          });
+          return {
+            ...client,
+            personalReturningShareUrl: `/s/${encodeURIComponent(result.publicCode)}?c=${encodeURIComponent(token)}`,
+          };
+        });
+        return res.json({ ok: true, registrations });
+      } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ ok: false, error: err.message });
+        }
+        console.error('Failed to load recent public QR registrations:', err);
+        return res.status(503).json({ ok: false, error: 'Could not load recent QR registrations.' });
       }
     }
   );
