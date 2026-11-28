@@ -2433,6 +2433,7 @@ export function saveFirstTimeClientProfile(
     preferredLanguage?: ClientPreferredLang;
     marketingOptIn?: boolean;
     persistedClientId?: string;
+    resolvedSalonId?: string;
   }
 ): {
   ok: true;
@@ -2443,7 +2444,9 @@ export function saveFirstTimeClientProfile(
   availableLanguages: CustomerLanguageChoice[];
   returningClient: ReturningClientSnapshot;
 } | { ok: false; statusCode: number; error: string } {
-  const salonId = resolveSalonIdByPublicCode(publicCode);
+  // Public API routes resolve tenant IDs against PostgreSQL first and
+  // pass that verified ID here. Keep the local lookup only for legacy callers.
+  const salonId = input.resolvedSalonId || resolveSalonIdByPublicCode(publicCode);
   if (!salonId) {
     return { ok: false, statusCode: 404, error: 'Salon booking link not found.' };
   }
