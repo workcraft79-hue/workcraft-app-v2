@@ -995,6 +995,10 @@ export async function upsertPublicClientProfileInPostgres(params: {
     );
     const clientId = result.rows[0]?.id;
     if (!clientId) throw new Error('PostgreSQL did not return the saved customer ID.');
+    await client.query(
+      `UPDATE clients SET public_qr_registered_at = NOW(), updated_at = NOW() WHERE id = $1 AND salon_id = $2`,
+      [clientId, params.salonId]
+    );
     return clientId;
   });
 }
@@ -2745,6 +2749,59 @@ export async function completeAppointmentAndRecordVisitInPostgres(
       error: 'Could not complete appointment and record visit in database.',
     };
   }
+}
+
+export interface PgPublicQrRegistrationRecord {
+  id: string;
+  name: string;
+  phone: string;
+  registeredAt: string;
+}
+
+export async function listRecentPublicQrRegistrationsFromPostgres(
+  salonId: string,
+  actor: PgActorContext
+): Promise<{ publicCode: string; registrations: PgPublicQrRegistrationRecord[] } | null> {
+  assertOwnerOrFounderActor(actor, salonId, 'listRecentPublicQrRegistrations');
+  const pool = getPgPool();
+  if (!pool) return null;
+
+  return withPgTransaction(actor, async (client) => {
+    const salonRes = await client.query<{ public_code: string | null }>(
+      `SELECT public_code FROM salons WHERE id = $1 LIMIT 1`,
+      [salonId]
+    );
+    const publicCode = salonRes.rows[0]?.public_code || '';
+    if (!publicCode.startsWith('wc_')) {
+      return { publicCode: '', registrations: [] };
+    }
+
+    const result = await client.query<{
+      id: string;
+      name: string;
+      phone: string;
+      registered_at: string | Date;
+    }>(
+      `SELECT id, name, COALESCE(NULLIF(phone_e164, ''), phone) AS phone,
+              public_qr_registered_at AS registered_at
+       FROM clients
+       WHERE salon_id = $1
+         AND public_qr_registered_at >= NOW() - INTERVAL '24 hours'
+       ORDER BY public_qr_registered_at DESC
+       LIMIT 100`,
+      [salonId]
+    );
+
+    return {
+      publicCode,
+      registrations: result.rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        phone: row.phone,
+        registeredAt: toIsoString(row.registered_at),
+      })),
+    };
+  });
 }
 
 export async function listSalonBookingsFromPostgres(
