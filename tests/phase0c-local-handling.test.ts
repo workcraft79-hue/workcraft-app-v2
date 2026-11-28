@@ -6,6 +6,7 @@ delete process.env.DATABASE_URL;
 delete process.env.POSTGRES_URL;
 delete process.env.STAGING_DATABASE_URL;
 process.env.NODE_ENV = 'test';
+process.env.PG_ACTOR_CONTEXT_SECRET = process.env.PG_ACTOR_CONTEXT_SECRET || '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
 import {
   derivePgActorFromAuthUser,

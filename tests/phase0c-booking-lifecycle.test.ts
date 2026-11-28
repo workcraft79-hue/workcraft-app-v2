@@ -14,6 +14,7 @@ delete process.env.UPSTASH_REDIS_REST_URL;
 delete process.env.UPSTASH_REDIS_REST_TOKEN;
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'phase0c-offline-test-jwt-secret-key-32bytes';
+process.env.PG_ACTOR_CONTEXT_SECRET = process.env.PG_ACTOR_CONTEXT_SECRET || '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
 import {
   BookingLifecycleError,
@@ -364,6 +365,14 @@ function createStatefulMockPgPool(initial?: Partial<DbStateSnapshot>) {
         };
         scopedGucs = {};
         return { rows: [], rowCount: 0 };
+      }
+
+      if (sql.includes("set_config('app.actor_context_payload'")) {
+        assert.equal(inTx, true, 'signed actor context must be written inside transaction');
+        assert.equal(params.length, 2, 'signed actor context requires payload and signature');
+        assert.ok(String(params[0]).length > 0, 'signed actor payload must not be empty');
+        assert.match(String(params[1]), /^[0-9a-f]{64}$/i, 'signed actor signature must be SHA-256 HMAC');
+        return { rows: [], rowCount: 1 };
       }
 
       if (sql.includes("set_config('app.current_user_role'")) {
@@ -2021,6 +2030,13 @@ test('11. Public booking creation marks usage_counted via increment_salon_monthl
   });
 
   assert.equal(res.ok, true);
+  const bookingInsert = mock.queries.find((query) => query.text.includes('INSERT INTO bookings'));
+  assert.ok(bookingInsert, 'Expected the public booking INSERT to execute');
+  assert.equal(
+    bookingInsert.scopedGucs['app.current_client_id'],
+    mock.getState().bookings[0].client_id,
+    'The resolved client ID must be scoped before the PUBLIC_FLOW booking INSERT'
+  );
   assert.equal(mock.getState().bookings.length, 1);
   assert.equal(mock.getState().bookings[0].usage_counted, true);
   assert.equal(mock.getState().usageMonthly[0].billable_bookings, 2);

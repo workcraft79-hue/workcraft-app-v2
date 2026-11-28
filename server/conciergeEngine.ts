@@ -5863,10 +5863,10 @@ function buildIcsCalendarContent(params: {
   ].join('\r\n');
 }
 
-function findRawAccessTokenForBooking(bookingId: string, salonId: string, expiresAtMs: number): string {
+function findRawAccessTokenForBooking(bookingId: string, salonId: string, expiresAtMs: number, idempotencyKey?: string): string {
   const store = ensureStoreLoaded();
   const settings = ensureSalonExists(salonId);
-  const rawAccessToken = generateBookingManagementToken(settings.publicCode, cleanIdempotencyKey);
+  const rawAccessToken = generateBookingManagementToken(settings.publicCode, idempotencyKey);
   const tokenHash = crypto.createHash('sha256').update(rawAccessToken).digest('hex');
   store.bookingAccessTokens[tokenHash] = {
     bookingId,
@@ -5905,7 +5905,8 @@ export async function createCustomerFlowBooking(
       const rawToken = findRawAccessTokenForBooking(
         existingAppt.id,
         salonId,
-        (existingAppt.scheduledEndMs || Date.now()) + 7 * 86400000
+        (existingAppt.scheduledEndMs || Date.now()) + 7 * 86400000,
+        existingAppt.idempotencyKey
       );
       const recognizeToken = signCustomerRecognizeToken({
         salonId,
