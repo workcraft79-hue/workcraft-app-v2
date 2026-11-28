@@ -64,6 +64,7 @@ import {
   hydrateSecurityStoreFromKv,
   inspectAgentInviteToken,
   isJwtSecretConfigured,
+  maskPhoneNumber,
   issueOwnerLoginChallenge,
   parseCookieHeader,
   recordFounderPinFailure,
@@ -91,6 +92,7 @@ import {
   assertProductionDatabaseReady,
   createPublicFlowSalonActor,
   derivePgActorFromAuthUser,
+  getPublicClientProfileFromPostgres,
   listRecentPublicQrRegistrationsFromPostgres,
   listSalonBookingsFromPostgres,
   syncSalonStylistsInPostgres,
@@ -1720,6 +1722,37 @@ export function createApiApp(port = 3000): express.Express {
         ? sanitizeClientLang(rawLang)
         : undefined;
       const config = getCustomerExperienceConfig(salonId, activeToken, lang);
+
+      // The signed returning token is durable, but serverless /tmp and optional
+      // KV storage are not a reliable source of customer profile state. Restore
+      // the profile from the same tenant's PostgreSQL row on every returning visit.
+      if (activeToken) {
+        const claims = verifyCustomerRecognizeToken(activeToken, salonId);
+        if (claims?.clientId) {
+          const persistedProfile = await getPublicClientProfileFromPostgres({
+            salonId,
+            publicCode: salonCode,
+            clientId: claims.clientId,
+          });
+          if (persistedProfile) {
+            const preferredLanguage = sanitizeClientLang(persistedProfile.preferredLang);
+            config.returningClient = {
+              clientId: persistedProfile.id,
+              clientName: persistedProfile.name,
+              maskedPhone: maskPhoneNumber(persistedProfile.phoneE164),
+              preferredLanguage,
+              totalVisits: persistedProfile.totalVisits,
+              lastServiceIds: persistedProfile.lastServiceIds,
+              lastBarberName: persistedProfile.lastStylistName,
+              marketingOptIn: persistedProfile.marketingOptedIn,
+            };
+            if (config.availableLanguages.some((choice) => choice.lang === preferredLanguage)) {
+              config.defaultLanguage = preferredLanguage;
+            }
+          }
+        }
+      }
+
       return res.json(config);
     } catch (err) {
       console.error('Customer experience config error:', err);
