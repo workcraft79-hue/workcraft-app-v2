@@ -999,6 +999,90 @@ export async function upsertPublicClientProfileInPostgres(params: {
   });
 }
 
+export interface PgPublicClientProfile {
+  id: string;
+  name: string;
+  phoneE164: string;
+  preferredLang: ClientPreferredLang;
+  totalVisits: number;
+  lastServiceIds: string[];
+  lastStylistName: string | null;
+  marketingOptedIn: boolean;
+}
+
+/**
+ * Resolve a signed returning-customer identity against the same salon's
+ * PostgreSQL row. The PUBLIC_FLOW RLS policy permits this read only after the
+ * verified token's clientId is bound into the signed transaction context.
+ */
+export async function getPublicClientProfileFromPostgres(params: {
+  salonId: string;
+  publicCode: string;
+  clientId: string;
+}): Promise<PgPublicClientProfile | null> {
+  const cleanCode = typeof params.publicCode === 'string' ? params.publicCode.trim() : '';
+  const cleanSalonId = typeof params.salonId === 'string' ? params.salonId.trim() : '';
+  const cleanClientId = typeof params.clientId === 'string' ? params.clientId.trim() : '';
+  if (!cleanCode.startsWith('wc_') || !cleanSalonId || !cleanClientId) return null;
+
+  const pool = getPgPool();
+  if (!pool) {
+    if (isProductionEnv()) {
+      throw new Error('PostgreSQL pool unavailable for returning customer profile lookup.');
+    }
+    return null;
+  }
+
+  return withPgTransaction(createPublicFlowLookupActor(), async (client) => {
+    await setPublicFlowScopedGucs(client, { publicCode: cleanCode });
+    const salonRes = await client.query<{ id: string }>(
+      'SELECT id FROM public.salons WHERE public_code = $1 LIMIT 1',
+      [cleanCode]
+    );
+    const resolvedSalonId = salonRes.rows[0]?.id;
+    if (!resolvedSalonId || resolvedSalonId !== cleanSalonId) return null;
+
+    await narrowPublicFlowSalonContext(client, resolvedSalonId);
+    await setPublicFlowScopedGucs(client, { clientId: cleanClientId });
+
+    const result = await client.query<{
+      id: string;
+      name: string;
+      phone_e164: string;
+      preferred_lang: string;
+      total_visits: number;
+      last_service_ids: string[] | null;
+      last_stylist_name: string | null;
+      marketing_opted_in: boolean;
+    }>(
+      `SELECT c.id, c.name,
+              COALESCE(NULLIF(c.phone_e164, ''), c.phone) AS phone_e164,
+              COALESCE(NULLIF(c.preferred_lang, ''), NULLIF(c.preferred_language, ''), 'en') AS preferred_lang,
+              c.total_visits, c.last_service_ids, st.name AS last_stylist_name,
+              c.marketing_opted_in
+       FROM public.clients c
+       LEFT JOIN public.stylists st
+         ON st.id = c.last_stylist_id AND st.salon_id = c.salon_id
+       WHERE c.salon_id = $1 AND c.id = $2
+       LIMIT 1`,
+      [resolvedSalonId, cleanClientId]
+    );
+    const row = result.rows[0];
+    if (!row) return null;
+
+    return {
+      id: row.id,
+      name: row.name,
+      phoneE164: row.phone_e164,
+      preferredLang: normalizeClientPreferredLang(row.preferred_lang),
+      totalVisits: Number(row.total_visits || 0),
+      lastServiceIds: Array.isArray(row.last_service_ids) ? row.last_service_ids.map(String) : [],
+      lastStylistName: row.last_stylist_name || null,
+      marketingOptedIn: Boolean(row.marketing_opted_in),
+    };
+  });
+}
+
 export async function recordBookingInPostgres(params: {
   salonPublicCode: string;
   bookingRef: string;
