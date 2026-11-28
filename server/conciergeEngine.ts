@@ -1172,15 +1172,23 @@ export async function resolveSalonIdByPublicCodeAsync(publicCode: string): Promi
   if (!clean || !clean.startsWith('wc_')) {
     return null;
   }
-  const localMatch = resolveSalonIdByPublicCode(clean);
-  if (localMatch) return localMatch;
+  // PostgreSQL is authoritative whenever it is configured. Do not let a
+  // stale in-memory/demo salon code resolve to a tenant that does not exist
+  // in the active database; that mismatch makes public profile saves fail
+  // later with a misleading "salon unavailable" database error.
+  if (!isPostgresConfigured()) {
+    return resolveSalonIdByPublicCode(clean);
+  }
 
   const pgSalon = await findSalonByPublicCodeInPostgres(clean);
   if (!pgSalon) return null;
 
   const store = ensureStoreLoaded();
   const existingByCode = Object.values(store.settingsBySalon).find((s) => s.publicCode === clean);
-  if (existingByCode) return existingByCode.salonId;
+  if (existingByCode && existingByCode.salonId !== pgSalon.id) {
+    delete store.settingsBySalon[existingByCode.salonId];
+  }
+  if (store.settingsBySalon[pgSalon.id]?.publicCode === clean) return pgSalon.id;
 
   const hydratedId = pgSalon.id;
   const tier: SalonPackageTier =
