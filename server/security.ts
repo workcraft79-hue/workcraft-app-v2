@@ -628,6 +628,18 @@ export function sanitizePhone(value: unknown, maxLength = 24): string {
   return value.replace(/[^\d+\-\s()]/g, '').trim().slice(0, maxLength);
 }
 
+/** Canonicalize an explicitly international phone number; local/national-only input is rejected. */
+export function normalizePhoneE164(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const raw = value.trim();
+  if (!raw || !/^\+[\d\s().-]+$/.test(raw)) return '';
+  const canonical = `+${raw.slice(1).replace(/\D/g, '')}`;
+  if (!/^\+[1-9]\d{7,14}$/.test(canonical)) return '';
+  // Pakistan mobile numbers must omit the domestic trunk zero after +92.
+  if (canonical.startsWith('+92') && canonical[3] === '0') return '';
+  return canonical;
+}
+
 export function normalizePhoneDigits(phone: string): string {
   return phone.replace(/\D/g, '');
 }

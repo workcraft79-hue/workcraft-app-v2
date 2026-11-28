@@ -165,7 +165,7 @@ const EN_FLOW_COPY: FlowCopy = {
   installManualHint:
     'In your browser menu, tap "Add to Home Screen" or "Install App" for instant 1-tap access.',
   detailsSavedMsg:
-    'Profile saved. Copy your personal booking link or install this salon app:',
+    'Your details are saved. You can continue booking here or install this salon app:',
   summaryTitle: 'Booking Summary',
   clientNameRow: 'Client Name',
   phoneRow: 'Phone Number',
@@ -795,6 +795,13 @@ function buildBookingIcsDataUrl(params: {
   return `data:text/calendar;charset=utf-8,${encodeURIComponent(ics)}`;
 }
 
+function isValidE164PhoneInput(value: string): boolean {
+  const raw = value.trim();
+  if (!/^\+[\d\s().-]+$/.test(raw)) return false;
+  const canonical = `+${raw.slice(1).replace(/\D/g, '')}`;
+  return /^\+[1-9]\d{7,14}$/.test(canonical);
+}
+
 export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
   salonId,
   salonCode,
@@ -836,7 +843,6 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
   const [availabilityReloadTick, setAvailabilityReloadTick] = useState(0);
   const [configReloadTick, setConfigReloadTick] = useState(0);
   const [copiedLocation, setCopiedLocation] = useState(false);
-  const [copiedShareLink, setCopiedShareLink] = useState(false);
 
   // Returning Client 4-Button Interactive Menu State
   const [activeMenuPanel, setActiveMenuPanel] = useState<
@@ -1219,8 +1225,8 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
       setErrorMsg(copy.errEnterName);
       return;
     }
-    if (!clientPhone.trim() || clientPhone.replace(/[^\d]/g, '').length < 7) {
-      setErrorMsg(copy.errEnterPhone);
+    if (!isValidE164PhoneInput(clientPhone)) {
+      setErrorMsg('Include the country code, for example +92 300 1234567.');
       return;
     }
     setSavingProfile(true);
@@ -1297,16 +1303,6 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
     }
   };
 
-  const handleCopyPersonalLink = async (fullUrl: string) => {
-    try {
-      await navigator.clipboard.writeText(fullUrl);
-      setCopiedShareLink(true);
-      setTimeout(() => setCopiedShareLink(false), 2500);
-    } catch {
-      setCopiedShareLink(false);
-    }
-  };
-
   const handleConfirmBooking = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!config) return;
@@ -1327,8 +1323,8 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
       setErrorMsg(copy.errEnterName);
       return;
     }
-    if (!config.returningClient && !isDemo && (!clientPhone.trim() || clientPhone.replace(/[^\d]/g, '').length < 7)) {
-      setErrorMsg(copy.errEnterPhone);
+    if (!config.returningClient && !isDemo && !isValidE164PhoneInput(clientPhone)) {
+      setErrorMsg('Include the country code, for example +92 300 1234567.');
       return;
     }
 
@@ -2224,26 +2220,10 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                 </div>
               )}
 
-              {/* After saving first-time details: Copy Booking Link + Install Salon App */}
+              {/* After saving first-time details: Install Salon App */}
               {!isDemo && personalShareUrl && typeof window !== 'undefined' && !confirmedResult && (
                 <div className="rounded-xl border border-[#06B6D4]/50 bg-[#0D2138]/70 p-3 space-y-2">
                   <p className="text-[11px] text-[#7DD3FC]">{copy.detailsSavedMsg}</p>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void handleCopyPersonalLink(`${window.location.origin}${personalShareUrl}`)
-                      }
-                      className="min-h-[38px] rounded-lg border border-[#30363D] bg-[#0D1117] px-2.5 text-[11px] font-semibold text-[#F0F6FC] flex items-center gap-1 shrink-0"
-                    >
-                      {copiedShareLink ? (
-                        <Check className="size-3.5 text-[#3FB950]" />
-                      ) : (
-                        <Copy className="size-3.5 text-[#8B949E]" />
-                      )}
-                      <span>{copiedShareLink ? copy.copiedBtn : copy.copyLocationBtn}</span>
-                    </button>
-                  </div>
                   <button
                     type="button"
                     onClick={() => void handleInstallAppClick()}

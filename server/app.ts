@@ -74,6 +74,7 @@ import {
   requireSalonTenantAccess,
   requireWebhookSecret,
   rotateAllSessions,
+  normalizePhoneE164,
   sanitizePhone,
   sanitizePlainText,
   setCustomerBrowserCookie,
@@ -91,6 +92,7 @@ import {
   derivePgActorFromAuthUser,
   listSalonBookingsFromPostgres,
   syncSalonStylistsInPostgres,
+  upsertPublicClientProfileInPostgres,
 } from './postgresRepo.js';
 import {
   resolveTargetLocale,
@@ -1693,16 +1695,37 @@ export function createApiApp(port = 3000): express.Express {
       }
 
       const salonCode = sanitizePlainText(req.params.salonCode, 60);
-      await resolveSalonIdByPublicCodeAsync(salonCode);
+      const salonId = await resolveSalonIdByPublicCodeAsync(salonCode);
+      if (!salonId) {
+        return res.status(404).json({ ok: false, error: 'Salon booking link not found.' });
+      }
       const body = req.body || {};
+      const clientName = sanitizePlainText(body.name, 80);
+      const phoneE164 = normalizePhoneE164(body.phone);
       const preferredLanguage: ClientPreferredLang | undefined =
         typeof body.preferredLanguage === 'string'
           ? sanitizeClientLang(body.preferredLanguage)
           : undefined;
+      if (clientName.length < 2) {
+        return res.status(400).json({ ok: false, error: 'Please enter your complete full name.' });
+      }
+      if (!phoneE164) {
+        return res.status(400).json({ ok: false, error: 'Enter a valid international mobile number including country code, for example +92 300 1234567.' });
+      }
+
+      // Persist the customer identity immediately; the tenant-scoped unique
+      // (salon_id, phone_e164) key makes repeated profile saves idempotent.
+      await upsertPublicClientProfileInPostgres({
+        salonId,
+        publicCode: salonCode,
+        clientName,
+        phoneE164,
+        preferredLang: preferredLanguage || 'en',
+      });
 
       const saved = saveFirstTimeClientProfile(salonCode, {
-        name: String(body.name || ''),
-        phone: String(body.phone || ''),
+        name: clientName,
+        phone: phoneE164,
         preferredLanguage,
         marketingOptIn: Boolean(body.marketingOptIn),
       });

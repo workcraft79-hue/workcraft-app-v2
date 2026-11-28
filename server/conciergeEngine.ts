@@ -78,6 +78,7 @@ import {
   clampInteger,
   getSalonsAssignedToAgent,
   maskPhoneNumber,
+  normalizePhoneE164,
   sanitizeBirthDate,
   sanitizeHttpUrl,
   sanitizeMultilineTemplate,
@@ -2266,8 +2267,8 @@ export function upsertClientProfile(
 ): ConciergeClientProfile {
   const store = ensureStoreLoaded();
   ensureSalonExists(salonId);
-  const cleanPhone = sanitizePhone(input.phone);
-  const normPhone = cleanPhone.replace(/\s+/g, '');
+  const cleanPhone = normalizePhoneE164(input.phone) || sanitizePhone(input.phone);
+  const normPhone = cleanPhone.replace(/\D/g, '');
   const cleanName = sanitizePlainText(input.name, 80);
   const cleanBirthDate = input.birthDate !== undefined ? sanitizeBirthDate(input.birthDate) : undefined;
   const validLang =
@@ -2281,7 +2282,7 @@ export function upsertClientProfile(
       : undefined;
 
   let existing = store.clients.find(
-    (c) => c.salonId === salonId && c.phone.replace(/\s+/g, '') === normPhone
+    (c) => c.salonId === salonId && c.phone.replace(/\D/g, '') === normPhone
   );
   if (!existing) {
     existing = {
@@ -2439,12 +2440,12 @@ export function saveFirstTimeClientProfile(
   }
   const settings = ensureSalonExists(salonId);
   const cleanName = sanitizePlainText(input.name, 80);
-  const cleanPhone = sanitizePhone(input.phone);
+  const cleanPhone = normalizePhoneE164(input.phone);
   if (!cleanName || cleanName.length < 2) {
     return { ok: false, statusCode: 400, error: 'Please enter your complete full name.' };
   }
-  if (!cleanPhone || cleanPhone.replace(/\D/g, '').length < 6) {
-    return { ok: false, statusCode: 400, error: 'Please enter a valid mobile number.' };
+  if (!cleanPhone) {
+    return { ok: false, statusCode: 400, error: 'Enter a valid international mobile number including country code, for example +92 300 1234567.' };
   }
   const validLang: ClientPreferredLang = sanitizeClientLang(input.preferredLanguage, 'en');
 
@@ -5956,13 +5957,15 @@ export async function createCustomerFlowBooking(
     ? store.clients.find((c) => c.salonId === salonId && c.id === input.verifiedClientId)
     : undefined;
 
-  const cleanPhone =
-    sanitizePhone(input.clientPhone || '') ||
-    (verifiedClient ? verifiedClient.phone : '');
-  if (!cleanPhone || cleanPhone.replace(/\D/g, '').length < 6) {
+  const cleanPhone = input.clientPhone?.trim()
+    ? normalizePhoneE164(input.clientPhone)
+    : verifiedClient
+      ? normalizePhoneE164(verifiedClient.phone)
+      : '';
+  if (!cleanPhone) {
     return {
       statusCode: 400,
-      payload: { ok: false, code: 'VALIDATION_ERROR', error: 'Valid phone number is required.' },
+      payload: { ok: false, code: 'VALIDATION_ERROR', error: 'Enter a valid international mobile number including country code, for example +92 300 1234567.' },
     };
   }
 

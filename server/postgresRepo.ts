@@ -967,6 +967,38 @@ export async function findSalonByPublicCodeInPostgres(
   }
 }
 
+export async function upsertPublicClientProfileInPostgres(params: {
+  salonId: string;
+  publicCode: string;
+  clientName: string;
+  phoneE164: string;
+  preferredLang: string;
+}): Promise<string> {
+  const cleanPublicCode = typeof params.publicCode === 'string' ? params.publicCode.trim() : '';
+  const cleanPhone = typeof params.phoneE164 === 'string' ? params.phoneE164.trim() : '';
+  const cleanName = typeof params.clientName === 'string' ? params.clientName.trim() : '';
+  if (!cleanPublicCode.startsWith('wc_') || !cleanPhone || !cleanName) {
+    throw new PgContextError('INVALID_CONTEXT', 'Public customer profile requires a resolved salon, full name, and E.164 phone.');
+  }
+
+  return withPgTransaction(createPublicFlowSalonActor(params.salonId), async (client) => {
+    await setPublicFlowScopedGucs(client, { publicCode: cleanPublicCode });
+    const result = await client.query<{ id: string }>(
+      `SELECT upsert_public_booking_client($1, $2, $3, $4, $5) AS id`,
+      [
+        params.salonId,
+        `cli-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`,
+        cleanName,
+        cleanPhone,
+        params.preferredLang,
+      ]
+    );
+    const clientId = result.rows[0]?.id;
+    if (!clientId) throw new Error('PostgreSQL did not return the saved customer ID.');
+    return clientId;
+  });
+}
+
 export async function recordBookingInPostgres(params: {
   salonPublicCode: string;
   bookingRef: string;
