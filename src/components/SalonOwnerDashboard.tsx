@@ -79,6 +79,14 @@ import {
   type OnboardedSalonPayload,
 } from './FieldAgentHub';
 
+interface PublicQrRegistration {
+  id: string;
+  name: string;
+  phone: string;
+  registeredAt: string;
+  personalReturningShareUrl: string;
+}
+
 interface BookingRecord {
   id: string;
   clientName: string;
@@ -3504,6 +3512,9 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
 
   // Authoritative salon bookings are loaded from PostgreSQL; no fabricated sample appointments.
   const [bookings, setBookings] = useState<BookingRecord[]>([]);
+  const [qrRegistrations, setQrRegistrations] = useState<PublicQrRegistration[]>([]);
+  const [qrRegistrationsLoading, setQrRegistrationsLoading] = useState(true);
+  const [qrRegistrationsError, setQrRegistrationsError] = useState<string | null>(null);
 
   const resolvedCategory: 'MENS' | 'LADIES' =
     conciergeState?.settings?.salonCategory ||
@@ -4218,6 +4229,53 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
       window.clearInterval(interval);
     };
   }, [currentSalon.id, isFounderInspector, barberChairs]);
+
+  // Recent public QR registrations are read from the tenant-scoped PostgreSQL customer records.
+  useEffect(() => {
+    if (isFounderInspector) {
+      setQrRegistrationsLoading(false);
+      return;
+    }
+    let cancelled = false;
+    const loadQrRegistrations = async () => {
+      try {
+        const res = await fetch(
+          `/api/salons/${encodeURIComponent(currentSalon.id)}/qr-registrations`,
+          { credentials: 'include' }
+        );
+        if (!res.ok) {
+          const payload = await res.json().catch(() => ({}));
+          throw new Error(payload.error || 'Could not load recent QR registrations.');
+        }
+        const data = (await res.json()) as {
+          ok?: boolean;
+          registrations?: PublicQrRegistration[];
+        };
+        if (!data.ok || !Array.isArray(data.registrations)) {
+          throw new Error('The QR registration response was incomplete.');
+        }
+        if (!cancelled) {
+          setQrRegistrations(data.registrations);
+          setQrRegistrationsError(null);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setQrRegistrationsError(
+            err instanceof Error ? err.message : 'Could not load recent QR registrations.'
+          );
+        }
+      } finally {
+        if (!cancelled) setQrRegistrationsLoading(false);
+      }
+    };
+    setQrRegistrationsLoading(true);
+    void loadQrRegistrations();
+    const interval = window.setInterval(() => void loadQrRegistrations(), 60000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [currentSalon.id, isFounderInspector]);
 
   // Auto-Completion Rule: Automatically mark active bookings COMPLETED 15 mins after scheduled end time (unless Flagged or Canceled)
   useEffect(() => {
@@ -5767,6 +5825,97 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                 </span>
               </div>
             )}
+          </section>
+
+          {/* RECENT QR REGISTRATIONS · OWNER-INITIATED WHATSAPP LINK DELIVERY */}
+          <section
+            aria-label="Recent QR Registrations"
+            className="rounded-2xl border border-[#30363D] bg-[#161B22] p-4 sm:p-5 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#30363D] pb-2.5">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2">
+                  <QrCode className="size-4 text-[#06B6D4]" />
+                  <h2 className="text-sm font-black uppercase tracking-wider text-[#F0F6FC]">
+                    New QR Registrations
+                  </h2>
+                </div>
+                <p className="text-[11px] text-[#8B949E]">
+                  Customers who saved their details in the last 24 hours
+                </p>
+              </div>
+              <span className="rounded-lg border border-[#30363D] bg-[#0D1117] px-2.5 py-1 text-[11px] font-mono font-bold text-[#06B6D4]">
+                {qrRegistrations.length} {qrRegistrations.length === 1 ? 'CUSTOMER' : 'CUSTOMERS'}
+              </span>
+            </div>
+
+            {qrRegistrationsLoading ? (
+              <p className="text-xs text-[#8B949E] py-2">Loading recent customer registrations...</p>
+            ) : qrRegistrationsError ? (
+              <div className="rounded-xl border border-[#da3633]/50 bg-[#4C1C1D]/40 p-3 text-xs text-[#FCA5A5]">
+                {qrRegistrationsError}
+              </div>
+            ) : qrRegistrations.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-[#30363D] bg-[#0D1117] p-4 text-center">
+                <p className="text-xs font-semibold text-[#C9D1D9]">No new QR registrations in the last 24 hours.</p>
+                <p className="text-[11px] text-[#8B949E] mt-1">New customers will appear here after they save their name and international phone number.</p>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {qrRegistrations.map((registration) => {
+                  const customerPhone = registration.phone.replace(/\D/g, '');
+                  const personalBookingUrl = new URL(
+                    registration.personalReturningShareUrl,
+                    window.location.origin
+                  ).toString();
+                  const message = `Hi ${registration.name}, thanks for visiting ${currentSalon.name}. Keep your personal booking link to check services, prices and available appointment times whenever you need: ${personalBookingUrl}`;
+                  const whatsappHref = customerPhone
+                    ? `https://wa.me/${customerPhone}?text=${encodeURIComponent(message)}`
+                    : null;
+                  return (
+                    <div
+                      key={registration.id}
+                      className="rounded-xl border border-[#30363D] bg-[#0D1117] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <p className="text-sm font-bold text-[#F0F6FC]">{registration.name}</p>
+                        <p className="text-[11px] font-mono text-[#8B949E]" dir="ltr">{registration.phone}</p>
+                        <p className="text-[10px] text-[#6E7681]">
+                          Registered {new Date(registration.registeredAt).toLocaleString()}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {whatsappHref ? (
+                          <a
+                            href={whatsappHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="min-h-[42px] rounded-lg bg-[#075E54] hover:bg-[#087968] px-3 py-2 text-[11px] font-bold text-white inline-flex items-center justify-center gap-1.5 transition"
+                          >
+                            <MessageSquare className="size-3.5" />
+                            <span>Send via WhatsApp</span>
+                          </a>
+                        ) : (
+                          <span className="text-[10px] text-[#F85149]">Invalid customer phone</span>
+                        )}
+                        <a
+                          href={personalBookingUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[42px] rounded-lg border border-[#30363D] bg-[#161B22] hover:border-[#06B6D4] px-3 py-2 text-[11px] font-semibold text-[#06B6D4] inline-flex items-center justify-center gap-1.5 transition"
+                        >
+                          <ExternalLink className="size-3.5" />
+                          <span>Booking Link</span>
+                        </a>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            <p className="text-[10px] text-[#6E7681] leading-relaxed">
+              WhatsApp opens with the customer number and personal link already written. The owner must press Send in WhatsApp; opening the chat does not confirm delivery.
+            </p>
           </section>
 
           {/* 1. URGENT ALERTS CARD (TOP PRIORITY · GATED BY PACKAGE TIER) */}
