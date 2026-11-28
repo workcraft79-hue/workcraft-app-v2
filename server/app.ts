@@ -1804,6 +1804,7 @@ export function createApiApp(port = 3000): express.Express {
         preferredLanguage,
         marketingOptIn: Boolean(body.marketingOptIn),
         persistedClientId,
+        resolvedSalonId: salonId,
       });
       if (!saved.ok) {
         return res.status(saved.statusCode).json({ ok: false, error: saved.error });
