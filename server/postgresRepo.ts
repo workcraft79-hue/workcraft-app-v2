@@ -995,10 +995,6 @@ export async function upsertPublicClientProfileInPostgres(params: {
     );
     const clientId = result.rows[0]?.id;
     if (!clientId) throw new Error('PostgreSQL did not return the saved customer ID.');
-    await client.query(
-      `UPDATE clients SET public_qr_registered_at = NOW(), updated_at = NOW() WHERE id = $1 AND salon_id = $2`,
-      [clientId, params.salonId]
-    );
     return clientId;
   });
 }
