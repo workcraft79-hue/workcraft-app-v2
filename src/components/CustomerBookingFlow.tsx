@@ -2257,7 +2257,7 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => void handleInstallAppClick()
+                    onClick={() => void handleInstallAppClick()}
                     className="w-full min-h-[38px] rounded-lg border border-[#30363D] bg-[#161B22] hover:border-[#06B6D4] px-3 text-xs font-semibold text-[#F0F6FC] flex items-center justify-center gap-1.5 transition"
                   >
                     <Download className="size-3.5 text-[#06B6D4]" />
