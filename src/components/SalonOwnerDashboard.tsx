@@ -4232,10 +4232,6 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
 
   // Recent public QR registrations are read from the tenant-scoped PostgreSQL customer records.
   useEffect(() => {
-    if (isFounderInspector) {
-      setQrRegistrationsLoading(false);
-      return;
-    }
     let cancelled = false;
     const loadQrRegistrations = async () => {
       try {
@@ -4275,7 +4271,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [currentSalon.id, isFounderInspector]);
+  }, [currentSalon.id]);
 
   // Auto-Completion Rule: Automatically mark active bookings COMPLETED 15 mins after scheduled end time (unless Flagged or Canceled)
   useEffect(() => {
