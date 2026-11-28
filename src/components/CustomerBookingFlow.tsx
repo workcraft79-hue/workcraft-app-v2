@@ -799,7 +799,11 @@ function isValidE164PhoneInput(value: string): boolean {
   const raw = value.trim();
   if (!/^\+[\d\s().-]+$/.test(raw)) return false;
   const canonical = `+${raw.slice(1).replace(/\D/g, '')}`;
-  return /^\+[1-9]\d{7,14}$/.test(canonical);
+  if (!/^\+[1-9]\d{7,14}$/.test(canonical)) return false;
+  // Match the server's E.164 rule: Pakistani numbers must not retain
+  // the domestic trunk zero after the +92 country code.
+  if (canonical.startsWith('+92') && canonical[3] === '0') return false;
+  return true;
 }
 
 export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
@@ -1239,7 +1243,7 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
       return;
     }
     if (!isValidE164PhoneInput(clientPhone)) {
-      setErrorMsg('Include the country code, for example +92 300 1234567.');
+      setErrorMsg('Enter an international number. For Pakistan, remove the first 0 after +92 (example: +92 316 1234567).');
       return;
     }
     setSavingProfile(true);
