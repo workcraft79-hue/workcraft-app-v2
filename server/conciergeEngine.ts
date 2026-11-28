@@ -2424,6 +2424,7 @@ export function saveFirstTimeClientProfile(
     phone: string;
     preferredLanguage?: ClientPreferredLang;
     marketingOptIn?: boolean;
+    persistedClientId?: string;
   }
 ): {
   ok: true;
@@ -2455,6 +2456,17 @@ export function saveFirstTimeClientProfile(
     preferredLanguage: validLang,
     marketingOptIn: Boolean(input.marketingOptIn),
   });
+  if (input.persistedClientId && client.id !== input.persistedClientId) {
+    const previousClientId = client.id;
+    client.id = input.persistedClientId;
+    const store = ensureStoreLoaded();
+    for (const appointment of store.appointments) {
+      if (appointment.salonId === salonId && appointment.clientId === previousClientId) {
+        appointment.clientId = input.persistedClientId;
+      }
+    }
+    persistStore(salonId);
+  }
 
   const cookieToken = signCustomerRecognizeToken({
     salonId,

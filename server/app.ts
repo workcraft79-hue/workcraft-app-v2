@@ -1715,7 +1715,7 @@ export function createApiApp(port = 3000): express.Express {
 
       // Persist the customer identity immediately; the tenant-scoped unique
       // (salon_id, phone_e164) key makes repeated profile saves idempotent.
-      await upsertPublicClientProfileInPostgres({
+      const persistedClientId = await upsertPublicClientProfileInPostgres({
         salonId,
         publicCode: salonCode,
         clientName,
@@ -1728,6 +1728,7 @@ export function createApiApp(port = 3000): express.Express {
         phone: phoneE164,
         preferredLanguage,
         marketingOptIn: Boolean(body.marketingOptIn),
+        persistedClientId,
       });
       if (!saved.ok) {
         return res.status(saved.statusCode).json({ ok: false, error: saved.error });
