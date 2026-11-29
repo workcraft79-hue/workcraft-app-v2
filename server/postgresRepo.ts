@@ -591,12 +591,12 @@ async function setPublicFlowScopedGucs(
       scope.idempotencyKey !== undefined ? scope.idempotencyKey || '' : current.idempotencyKey,
     challengeId: scope.challengeId !== undefined ? scope.challengeId || '' : current.challengeId,
   };
-  const normalized = validatePgActorContext({
+  const normalized: NormalizedPgActorContext = {
     role: current.role,
     salonId: current.salonId,
     agentId: current.agentId,
     userId: current.userId,
-  });
+  };
   await writePgLocalGucs(client, normalized, mergedScope);
 }
 
