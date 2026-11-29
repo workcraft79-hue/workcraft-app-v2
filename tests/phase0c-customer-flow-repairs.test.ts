@@ -13,6 +13,7 @@ process.env.JWT_SECRET = process.env.JWT_SECRET || 'phase0c-offline-test-jwt-sec
 
 import { createApiApp } from '../server/app.js';
 import {
+  createCustomerFlowBooking,
   getAvailableSlotsAndBarbers,
   getCustomerExperienceConfigAsync,
   updateRetentionSettings,
@@ -958,5 +959,382 @@ test('Query 5 & 6: missing stylist row returns DB_UNAVAILABLE, while staging see
     }
   } finally {
     setPgPoolOverrideForTests(null);
+  }
+});
+
+function buildSevenCutsMockSalon(overrides?: Partial<MockSalon>): MockSalon {
+  return {
+    id: '1',
+    public_code: 'wc_7k9m2p4x8q2a',
+    salon_name: 'Seven Cuts Studio',
+    owner_name: 'Tariq Mahmood',
+    whatsapp_phone: '+923001112233',
+    salon_category: 'MENS',
+    owner_auth_phone: '+923001112233',
+    public_contact_phone: '+923001112233',
+    public_whatsapp_phone: '+923001112233',
+    timezone_iana: 'Asia/Karachi',
+    timezone_offset_hours: 5,
+    currency: 'PKR',
+    currency_code: 'PKR',
+    currency_symbol: 'PKR ',
+    default_lang: 'en',
+    enabled_langs: ['en', 'roman_ur', 'ur'],
+    package_tier: 'PRO++',
+    plan_tier: 'PRO++',
+    monthly_booking_limit: 3000,
+    billing_status: 'ACTIVE',
+    address: 'Plot 42-C, DHA Phase 5, Lahore',
+    google_maps_url: 'https://maps.google.com/?q=Seven+Cuts',
+    google_review_url: 'https://g.page/r/seven-cuts/review',
+    operating_hours: {
+      monThuOpen: '11:00 AM',
+      monThuClose: '11:00 PM',
+      monThuClosed: false,
+    },
+    ...overrides,
+  };
+}
+
+test('Service catalogue authority: PG active services sync, zero active PG services clears seeded catalogue', async () => {
+  // Seed stale local memory service while PG is disconnected
+  setPgPoolOverrideForTests(null);
+  await updateRetentionSettings(
+    '1',
+    {
+      enabledServices: [
+        {
+          id: 's1',
+          name: 'Stale Seeded Haircut',
+          price: 600,
+          durationMins: 35,
+          bufferAfterMins: 0,
+          active: true,
+        },
+      ],
+    },
+    { role: 'SALON_OWNER', salonId: '1', userId: 'owner-1' }
+  );
+
+  // 1. PG has active services -> customer-experience & async config return exact PG services
+  const activeMock = createRepairMockPgPool({
+    salons: [buildSevenCutsMockSalon()],
+    stylists: [
+      {
+        id: '00000000-0000-4000-9000-000000000001',
+        salon_id: '1',
+        name: 'Master Aslam',
+        chair_label: 'Chair 1',
+        active: true,
+      },
+    ],
+    services: [
+      {
+        id: 'pg-svc-1',
+        salon_id: '1',
+        name: 'Executive Haircut & Wash',
+        price: 1150,
+        duration_mins: 45,
+        buffer_after_mins: 10,
+        active: true,
+        is_active: true,
+        translations: {},
+      },
+    ],
+  });
+  setPgPoolOverrideForTests(activeMock.pool);
+  const srv = await startTestServer();
+  try {
+    const cxRes = await fetch(
+      `${srv.baseUrl}/api/public/salons/wc_7k9m2p4x8q2a/customer-experience`
+    );
+    assert.equal(cxRes.status, 200);
+    const cxBody = (await cxRes.json()) as {
+      services: Array<{ id?: string; name: string; price: number; durationMins: number }>;
+    };
+    assert.equal(cxBody.services.length, 1);
+    assert.equal(cxBody.services[0].id, 'pg-svc-1');
+    assert.equal(cxBody.services[0].name, 'Executive Haircut & Wash');
+    assert.equal(cxBody.services[0].price, 1150);
+    assert.equal(cxBody.services[0].durationMins, 45);
+  } finally {
+    await srv.close();
+    setPgPoolOverrideForTests(null);
+  }
+
+  // 2. PG has zero active services (only inactive row) -> public catalogue returns []
+  const emptyActiveMock = createRepairMockPgPool({
+    salons: [buildSevenCutsMockSalon()],
+    stylists: [
+      {
+        id: '00000000-0000-4000-9000-000000000001',
+        salon_id: '1',
+        name: 'Master Aslam',
+        chair_label: 'Chair 1',
+        active: true,
+      },
+    ],
+    services: [
+      {
+        id: 'pg-svc-inactive',
+        salon_id: '1',
+        name: 'Archived Service',
+        price: 500,
+        duration_mins: 30,
+        buffer_after_mins: 0,
+        active: false,
+        is_active: false,
+        translations: {},
+      },
+    ],
+  });
+  setPgPoolOverrideForTests(emptyActiveMock.pool);
+  try {
+    const cfg = await getCustomerExperienceConfigAsync('1');
+    assert.deepEqual(cfg.services, []);
+  } finally {
+    setPgPoolOverrideForTests(null);
+  }
+});
+
+test('Service catalogue authority: booking rejects stale/inactive/deleted PG services, uses PG price/duration/buffer, and fails safely on DB error', async () => {
+  const sharedPgId = '00000000-0000-4000-a000-000000000101';
+  const inactivePgId = '00000000-0000-4000-a000-000000000102';
+
+  // Populate local memory with BOTH a stale service ('s1') AND an outdated copy of sharedPgId
+  setPgPoolOverrideForTests(null);
+  await updateRetentionSettings(
+    '1',
+    {
+      enabledServices: [
+        {
+          id: 's1',
+          name: 'Stale Local Cut',
+          price: 400,
+          durationMins: 25,
+          bufferAfterMins: 0,
+          active: true,
+        },
+        {
+          id: sharedPgId,
+          name: 'Master Haircut',
+          price: 600,
+          durationMins: 30,
+          bufferAfterMins: 0,
+          active: true,
+        },
+      ],
+    },
+    { role: 'SALON_OWNER', salonId: '1', userId: 'owner-1' }
+  );
+
+  const mock = createRepairMockPgPool({
+    salons: [buildSevenCutsMockSalon()],
+    stylists: [
+      {
+        id: '00000000-0000-4000-9000-000000000001',
+        salon_id: '1',
+        name: 'Master Aslam',
+        chair_label: 'Chair 1',
+        active: true,
+      },
+    ],
+    services: [
+      {
+        id: sharedPgId,
+        salon_id: '1',
+        name: 'Master Haircut',
+        price: 1250,
+        duration_mins: 50,
+        buffer_after_mins: 10,
+        active: true,
+        is_active: true,
+        translations: {},
+      },
+      {
+        id: inactivePgId,
+        salon_id: '1',
+        name: 'Discontinued Facial',
+        price: 1800,
+        duration_mins: 45,
+        buffer_after_mins: 5,
+        active: false,
+        is_active: false,
+        translations: {},
+      },
+    ],
+  });
+
+  setPgPoolOverrideForTests(mock.pool);
+  try {
+    // 3. Stale local-only service rejected even when present in local memory
+    const staleRes = await createCustomerFlowBooking('1', {
+      serviceIds: ['s1'],
+      appointmentDate: '2026-12-08',
+      timeSlot: '02:00 PM',
+      barberName: 'Master Aslam',
+      countryCode: '+971',
+      clientPhone: '050 222 3344',
+      clientName: 'Tariq Zayed',
+    });
+    assert.equal(staleRes.statusCode, 400);
+    assert.equal(staleRes.payload.ok, false);
+    if (!staleRes.payload.ok) {
+      assert.equal(staleRes.payload.code, 'VALIDATION_ERROR');
+    }
+
+    // 3b. Partial mix of valid PG ID + stale ID is also rejected
+    const partialStaleRes = await createCustomerFlowBooking('1', {
+      serviceIds: [sharedPgId, 's1'],
+      appointmentDate: '2026-12-08',
+      timeSlot: '02:00 PM',
+      barberName: 'Master Aslam',
+      countryCode: '+971',
+      clientPhone: '050 222 3344',
+      clientName: 'Tariq Zayed',
+    });
+    assert.equal(partialStaleRes.statusCode, 400);
+
+    // 6. Inactive or deleted PG service is rejected
+    const inactiveRes = await createCustomerFlowBooking('1', {
+      serviceIds: [inactivePgId],
+      appointmentDate: '2026-12-08',
+      timeSlot: '02:00 PM',
+      barberName: 'Master Aslam',
+      countryCode: '+971',
+      clientPhone: '050 222 3344',
+      clientName: 'Tariq Zayed',
+    });
+    assert.equal(inactiveRes.statusCode, 400);
+
+    const deletedRes = await createCustomerFlowBooking('1', {
+      serviceIds: ['00000000-0000-4000-a000-999999999999'],
+      appointmentDate: '2026-12-08',
+      timeSlot: '02:00 PM',
+      barberName: 'Master Aslam',
+      countryCode: '+971',
+      clientPhone: '050 222 3344',
+      clientName: 'Tariq Zayed',
+    });
+    assert.equal(deletedRes.statusCode, 400);
+
+    // 4 & 5. Valid PG service ID succeeds using PG price (1250), duration (50), and buffer (10 -> 60 total)
+    const okRes = await createCustomerFlowBooking('1', {
+      serviceIds: [sharedPgId],
+      appointmentDate: '2026-12-08',
+      timeSlot: '02:00 PM',
+      barberName: 'Master Aslam',
+      countryCode: '+971',
+      clientPhone: '050 222 3344',
+      clientName: 'Tariq Zayed',
+    });
+    assert.equal(okRes.statusCode, 201);
+    assert.equal(okRes.payload.ok, true);
+    if (okRes.payload.ok) {
+      assert.ok(okRes.payload.appointment);
+      assert.equal(okRes.payload.appointment.price, 1250);
+      assert.equal(okRes.payload.appointment.durationMins, 60);
+    }
+    assert.equal(mock.state.bookings.length, 1);
+    assert.equal(mock.state.bookings[0].total_price, 1250);
+    assert.equal(mock.state.bookings[0].total_duration_mins, 60);
+    assert.deepEqual(mock.state.bookings[0].services_snapshot, [
+      {
+        id: sharedPgId,
+        name: 'Master Haircut',
+        price: 1250,
+        durationMins: 50,
+      },
+    ]);
+  } finally {
+    setPgPoolOverrideForTests(null);
+  }
+
+  // 7a. Missing salon snapshot in PG fails safely with 503 DB_UNAVAILABLE without local fallback
+  const missingSalonMock = createRepairMockPgPool({ salons: [] });
+  setPgPoolOverrideForTests(missingSalonMock.pool);
+  try {
+    const missingSnapRes = await createCustomerFlowBooking('1', {
+      serviceIds: [sharedPgId],
+      appointmentDate: '2026-12-08',
+      timeSlot: '03:00 PM',
+      barberName: 'Master Aslam',
+      countryCode: '+971',
+      clientPhone: '050 222 3344',
+      clientName: 'Tariq Zayed',
+    });
+    assert.equal(missingSnapRes.statusCode, 503);
+    assert.equal(missingSnapRes.payload.ok, false);
+    if (!missingSnapRes.payload.ok) {
+      assert.equal(missingSnapRes.payload.code, 'DB_UNAVAILABLE');
+    }
+  } finally {
+    setPgPoolOverrideForTests(null);
+  }
+
+  // 7b. PG lookup error fails safely with 503 DB_UNAVAILABLE and does NOT fall back to local services
+  const failingPool = {
+    async connect() {
+      throw new Error('simulated postgres connection outage');
+    },
+    async query() {
+      throw new Error('simulated postgres query outage');
+    },
+    async end() {},
+  } as unknown as Pool;
+  setPgPoolOverrideForTests(failingPool);
+  try {
+    const failRes = await createCustomerFlowBooking('1', {
+      serviceIds: [sharedPgId],
+      appointmentDate: '2026-12-08',
+      timeSlot: '03:00 PM',
+      barberName: 'Master Aslam',
+      countryCode: '+971',
+      clientPhone: '050 222 3344',
+      clientName: 'Tariq Zayed',
+    });
+    assert.equal(failRes.statusCode, 503);
+    assert.equal(failRes.payload.ok, false);
+    if (!failRes.payload.ok) {
+      assert.equal(failRes.payload.code, 'DB_UNAVAILABLE');
+    }
+  } finally {
+    setPgPoolOverrideForTests(null);
+  }
+
+  // 8. Non-PostgreSQL mode preserves existing local/in-memory config & booking behavior
+  await updateRetentionSettings(
+    '1',
+    {
+      enabledServices: [
+        {
+          id: 'local-cut-1',
+          name: 'Local Express Cut',
+          price: 700,
+          durationMins: 35,
+          bufferAfterMins: 5,
+          active: true,
+        },
+      ],
+    },
+    { role: 'SALON_OWNER', salonId: '1', userId: 'owner-1' }
+  );
+  const localCfg = await getCustomerExperienceConfigAsync('1');
+  assert.equal(localCfg.services.some((s) => s.id === 'local-cut-1'), true);
+  const localBookRes = await createCustomerFlowBooking('1', {
+    serviceIds: ['local-cut-1'],
+    appointmentDate: '2026-12-09',
+    timeSlot: '04:00 PM',
+    barberName: 'Master Aslam',
+    countryCode: '+971',
+    clientPhone: '050 777 8899',
+    clientName: 'Local Mode Guest',
+  });
+  assert.equal(localBookRes.statusCode, 201);
+  assert.equal(localBookRes.payload.ok, true);
+  if (localBookRes.payload.ok) {
+    assert.ok(localBookRes.payload.appointment);
+    assert.equal(localBookRes.payload.appointment.price, 700);
+    assert.equal(localBookRes.payload.appointment.durationMins, 40);
   }
 });
