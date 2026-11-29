@@ -2917,6 +2917,62 @@ export async function fetchPublicClientByIdFromPostgres(
   }
 }
 
+export interface PgPublicQrRegistrationRow {
+  id: string;
+  name: string;
+  phone: string;
+  registeredAt: string;
+}
+
+/**
+ * Returns only recent public QR registrations for the authenticated salon tenant.
+ * The caller must supply a server-derived FOUNDER or SALON_OWNER actor context.
+ */
+export async function fetchRecentPublicQrRegistrationsFromPostgres(
+  salonId: string,
+  actor: PgActorContext
+): Promise<PgPublicQrRegistrationRow[]> {
+  const normalizedActor = validatePgActorContext(actor);
+  if (normalizedActor.role !== 'FOUNDER' && normalizedActor.role !== 'SALON_OWNER') {
+    throw new PgContextError(
+      'PRIVILEGE_ESCALATION',
+      'Only a founder or salon owner may read public QR registrations.'
+    );
+  }
+  if (normalizedActor.role === 'SALON_OWNER' && normalizedActor.salonId !== salonId) {
+    throw new PgContextError(
+      'FORBIDDEN_TENANT',
+      'A salon owner cannot read QR registrations for another salon.'
+    );
+  }
+
+  return withPgTransaction(normalizedActor, async (client) => {
+    const result = await client.query<{
+      id: string;
+      name: string;
+      phone: string;
+      registered_at: string | Date;
+    }>(
+      `SELECT id, name,
+              COALESCE(NULLIF(phone_e164, ''), phone) AS phone,
+              public_qr_registered_at AS registered_at
+       FROM clients
+       WHERE salon_id = $1
+         AND public_qr_registered_at >= NOW() - INTERVAL '24 hours'
+       ORDER BY public_qr_registered_at DESC
+       LIMIT 20`,
+      [salonId]
+    );
+
+    return result.rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      phone: row.phone,
+      registeredAt: toIsoString(row.registered_at),
+    }));
+  });
+}
+
 export interface PgPublicSalonConfigSnapshot {
   salonId: string;
   publicCode: string;
