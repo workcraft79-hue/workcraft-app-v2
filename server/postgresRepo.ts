@@ -1192,6 +1192,10 @@ export async function recordBookingInPostgres(params: {
       );
       const clientId = cliRes.rows[0].id;
 
+      // The bookings INSERT policy requires the signed PUBLIC_FLOW context to
+      // identify the exact client row being booked.
+      await setPublicFlowScopedGucs(client, { clientId });
+
       const styRes = await client.query<{ id: string }>(
         `SELECT id
          FROM stylists
