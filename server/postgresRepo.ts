@@ -154,7 +154,7 @@ function logWorkcraftDbTarget(connectionString: string): void {
     console.info('[WORKCRAFT_DB_TARGET]', {
       configured: true,
       host: parsed.hostname || 'unknown',
-      database: decodeURIComponent(parsed.pathname.replace(/^\\/+/, '')) || 'unknown',
+      database: decodeURIComponent(parsed.pathname.replace(/^\/+/, '')) || 'unknown',
       ...runtime,
     });
   } catch {
