@@ -494,6 +494,7 @@ export interface CustomerFlowBookingRequest {
   timeSlot: string;
   barberName: string;
   clientPhone?: string;
+  countryCode?: string;
   clientName?: string;
   verifiedClientId?: string;
   preferredLanguage?: ClientPreferredLang;
