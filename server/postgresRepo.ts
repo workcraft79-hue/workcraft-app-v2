@@ -518,12 +518,10 @@ function buildPgActorContextClaims(
   };
 }
 
-async function writePgLocalGucs(
+async function writePgActorClaims(
   client: PoolClient,
-  normalized: NormalizedPgActorContext,
-  scope: PgActorContextScope = {}
+  claims: PgActorContextClaims
 ): Promise<void> {
-  const claims = buildPgActorContextClaims(normalized, scope);
   const payload = JSON.stringify(claims);
   if (Buffer.byteLength(payload, 'utf8') > 4096) {
     throw new PgContextError('INVALID_CONTEXT', 'PostgreSQL actor context payload exceeds its size limit.');
@@ -535,32 +533,31 @@ async function writePgLocalGucs(
 
   await client.query(
     `SELECT
+       set_config('app.actor_context_payload', $1, true),
+       set_config('app.actor_context_signature', $2, true)`,
+    [payload, signature]
+  );
+  ACTIVE_TX_CONTEXTS.set(client, claims);
+}
+
+async function writePgLocalGucs(
+  client: PoolClient,
+  normalized: NormalizedPgActorContext,
+  scope: PgActorContextScope = {}
+): Promise<void> {
+  const claims = buildPgActorContextClaims(normalized, scope);
+
+  // Keep the legacy GUCs for observability and compatibility with older helpers.
+  // RLS authorization is granted only by the signed actor context written below.
+  await client.query(
+    `SELECT
        set_config('app.current_user_role', $1, true),
        set_config('app.current_salon_id', $2, true),
        set_config('app.current_agent_id', $3, true),
-       set_config('app.current_user_id', $4, true),
-       set_config('app.current_public_code', $5, true),
-       set_config('app.current_token_hash', $6, true),
-       set_config('app.current_booking_id', $7, true),
-       set_config('app.current_client_id', $8, true),
-       set_config('app.current_idempotency_key', $9, true),
-       set_config('app.actor_context_payload', $10, true),
-       set_config('app.actor_context_signature', $11, true)`,
-    [
-      normalized.role,
-      normalized.salonId,
-      normalized.agentId,
-      normalized.userId,
-      claims.publicCode || '',
-      claims.tokenHash || '',
-      claims.bookingId || '',
-      claims.clientId || '',
-      claims.idempotencyKey || '',
-      payload,
-      signature,
-    ]
+       set_config('app.current_user_id', $4, true)`,
+    [normalized.role, normalized.salonId, normalized.agentId, normalized.userId]
   );
-  ACTIVE_TX_CONTEXTS.set(client, claims);
+  await writePgActorClaims(client, claims);
 }
 
 async function setPublicFlowScopedGucs(
@@ -597,7 +594,23 @@ async function setPublicFlowScopedGucs(
     agentId: current.agentId,
     userId: current.userId,
   };
-  await writePgLocalGucs(client, normalized, mergedScope);
+
+  await client.query(
+    `SELECT
+       set_config('app.current_public_code', $1, true),
+       set_config('app.current_token_hash', $2, true),
+       set_config('app.current_booking_id', $3, true),
+       set_config('app.current_client_id', $4, true),
+       set_config('app.current_idempotency_key', $5, true)`,
+    [
+      mergedScope.publicCode || '',
+      mergedScope.tokenHash || '',
+      mergedScope.bookingId || '',
+      mergedScope.clientId || '',
+      mergedScope.idempotencyKey || '',
+    ]
+  );
+  await writePgActorClaims(client, buildPgActorContextClaims(normalized, mergedScope));
 }
 
 export async function applyPgActorContext(
