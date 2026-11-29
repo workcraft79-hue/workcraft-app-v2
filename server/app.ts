@@ -1687,6 +1687,12 @@ export function createApiApp(port = 3000): express.Express {
       const config = await getCustomerExperienceConfigAsync(salonId, activeToken, lang);
       return res.json(config);
     } catch (err) {
+      if (err instanceof BookingLifecycleError) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
+      if (err instanceof PgContextError) {
+        return res.status(403).json({ error: err.message });
+      }
       console.error('Customer experience config error:', err);
       return res.status(500).json({ error: 'Failed to load salon experience.' });
     }
@@ -1729,6 +1735,12 @@ export function createApiApp(port = 3000): express.Express {
         whatsappLinkAutoSent: saved.whatsappLinkAutoSent,
       });
     } catch (err) {
+      if (err instanceof BookingLifecycleError) {
+        return res.status(err.statusCode).json({ ok: false, error: err.message });
+      }
+      if (err instanceof PgContextError) {
+        return res.status(403).json({ ok: false, error: err.message });
+      }
       console.error('Save first-time client profile error:', err);
       return res.status(500).json({ ok: false, error: 'Could not save client details.' });
     }
