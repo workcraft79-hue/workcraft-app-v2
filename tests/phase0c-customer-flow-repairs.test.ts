@@ -10,6 +10,7 @@ delete process.env.UPSTASH_REDIS_REST_URL;
 delete process.env.UPSTASH_REDIS_REST_TOKEN;
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'phase0c-offline-test-jwt-secret-key-32bytes';
+process.env.PG_ACTOR_CONTEXT_SECRET = process.env.PG_ACTOR_CONTEXT_SECRET || '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
 import { createApiApp } from '../server/app.js';
 import {
