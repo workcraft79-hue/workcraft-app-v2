@@ -23,6 +23,7 @@ import {
   getDealVideoFileInfo,
   getMonthlyUsageSnapshot,
   getPublicDealPayload,
+  getRecentPublicQrRegistrationsAsync,
   getSalonConciergeState,
   handleCustomerWhatsAppAction,
   hydrateConciergeStoreFromKv,
@@ -2163,6 +2164,33 @@ export function createApiApp(port = 3000): express.Express {
       return res.status(200).json({ ok: false });
     }
   });
+
+  // Recent public QR registrations for the authenticated salon tenant.
+  app.get(
+    '/api/salons/:salonId/qr-registrations',
+    requireAuth,
+    requireSalonTenantAccess(true),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const { salonId } = req.params;
+        const actor = derivePgActorFromAuthUser(req.authUser!, { targetSalonId: salonId });
+        const registrations = await getRecentPublicQrRegistrationsAsync(salonId, actor);
+        return res.json({ ok: true, registrations });
+      } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ ok: false, error: err.message });
+        }
+        if (err instanceof BookingLifecycleError) {
+          return res.status(err.statusCode).json({ ok: false, error: err.message });
+        }
+        console.error('Recent public QR registrations error:', err);
+        return res.status(503).json({
+          ok: false,
+          error: 'Recent customer registrations could not be loaded from the salon database.',
+        });
+      }
+    }
+  );
 
   // Salon Owner Monthly Usage Meter, Stylist Leaves & Booking Status Mutations
   app.get(
