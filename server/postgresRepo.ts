@@ -89,6 +89,29 @@ export interface NormalizedPgActorContext {
 const PUBLIC_LOOKUP_CONTEXTS = new WeakSet<PgActorContext>();
 const ACTIVE_TX_ROLES = new WeakMap<PoolClient, PgActorRole>();
 
+type PgActorContextScope = {
+  publicCode?: string;
+  tokenHash?: string;
+  bookingId?: string;
+  clientId?: string;
+  idempotencyKey?: string;
+  challengeId?: string;
+};
+
+type PgActorContextClaims = {
+  v: '1';
+  kid: string;
+  iat: number;
+  exp: number;
+  nonce: string;
+  role: PgActorRole;
+  userId: string;
+  salonId: string;
+  agentId: string;
+} & PgActorContextScope;
+
+const ACTIVE_TX_CONTEXTS = new WeakMap<PoolClient, PgActorContextClaims>();
+
 function isProductionEnv(): boolean {
   return process.env.NODE_ENV === 'production';
 }
@@ -430,61 +453,151 @@ export function createPublicFlowSalonActor(salonId: string): PgActorContext {
   });
 }
 
+function getPgActorSigningKeyId(): string {
+  const keyId = (process.env.PG_ACTOR_CONTEXT_KEY_ID || 'v1').trim();
+  if (!keyId || keyId.length > 64) {
+    throw new PgContextError('MISSING_IDENTITY', 'A valid PostgreSQL actor signing key ID is required.');
+  }
+  return keyId;
+}
+
+function getPgActorSigningKey(): Buffer {
+  const secret = (process.env.PG_ACTOR_CONTEXT_SECRET || '').trim();
+  if (!secret) {
+    throw new PgContextError(
+      'MISSING_IDENTITY',
+      'PG_ACTOR_CONTEXT_SECRET is required to sign PostgreSQL actor context.'
+    );
+  }
+
+  if (secret.startsWith('hex:')) {
+    const hex = secret.slice(4);
+    if (!/^[0-9a-f]{64}$/i.test(hex)) {
+      throw new PgContextError('INVALID_CONTEXT', 'PG_ACTOR_CONTEXT_SECRET hex value must be 32 bytes.');
+    }
+    return Buffer.from(hex, 'hex');
+  }
+  if (secret.startsWith('base64:')) {
+    const decoded = Buffer.from(secret.slice(7), 'base64');
+    if (decoded.length !== 32) {
+      throw new PgContextError('INVALID_CONTEXT', 'PG_ACTOR_CONTEXT_SECRET base64 value must be 32 bytes.');
+    }
+    return decoded;
+  }
+  if (/^[0-9a-f]{64}$/i.test(secret)) {
+    return Buffer.from(secret, 'hex');
+  }
+
+  const base64Candidate = secret.replace(/-/g, '+').replace(/_/g, '/');
+  if (/^[A-Za-z0-9+/]+={0,2}$/.test(base64Candidate)) {
+    const decoded = Buffer.from(base64Candidate, 'base64');
+    if (decoded.length === 32) return decoded;
+  }
+
+  const raw = Buffer.from(secret, 'utf8');
+  if (raw.length === 32) return raw;
+  return crypto.createHash('sha256').update(secret, 'utf8').digest();
+}
+
+function buildPgActorContextClaims(
+  normalized: NormalizedPgActorContext,
+  scope: PgActorContextScope = {}
+): PgActorContextClaims {
+  const issuedAt = Math.floor(Date.now() / 1000);
+  return {
+    v: '1',
+    kid: getPgActorSigningKeyId(),
+    iat: issuedAt,
+    exp: issuedAt + 300,
+    nonce: crypto.randomUUID(),
+    role: normalized.role,
+    userId: normalized.userId,
+    salonId: normalized.salonId,
+    agentId: normalized.agentId,
+    ...scope,
+  };
+}
+
 async function writePgLocalGucs(
   client: PoolClient,
-  normalized: NormalizedPgActorContext
+  normalized: NormalizedPgActorContext,
+  scope: PgActorContextScope = {}
 ): Promise<void> {
+  const claims = buildPgActorContextClaims(normalized, scope);
+  const payload = JSON.stringify(claims);
+  if (Buffer.byteLength(payload, 'utf8') > 4096) {
+    throw new PgContextError('INVALID_CONTEXT', 'PostgreSQL actor context payload exceeds its size limit.');
+  }
+  const signature = crypto
+    .createHmac('sha256', getPgActorSigningKey())
+    .update(payload, 'utf8')
+    .digest('hex');
+
   await client.query(
     `SELECT
        set_config('app.current_user_role', $1, true),
        set_config('app.current_salon_id', $2, true),
        set_config('app.current_agent_id', $3, true),
-       set_config('app.current_user_id', $4, true)`,
-    [normalized.role, normalized.salonId, normalized.agentId, normalized.userId]
+       set_config('app.current_user_id', $4, true),
+       set_config('app.current_public_code', $5, true),
+       set_config('app.current_token_hash', $6, true),
+       set_config('app.current_booking_id', $7, true),
+       set_config('app.current_client_id', $8, true),
+       set_config('app.current_idempotency_key', $9, true),
+       set_config('app.actor_context_payload', $10, true),
+       set_config('app.actor_context_signature', $11, true)`,
+    [
+      normalized.role,
+      normalized.salonId,
+      normalized.agentId,
+      normalized.userId,
+      claims.publicCode || '',
+      claims.tokenHash || '',
+      claims.bookingId || '',
+      claims.clientId || '',
+      claims.idempotencyKey || '',
+      payload,
+      signature,
+    ]
   );
+  ACTIVE_TX_CONTEXTS.set(client, claims);
 }
 
 async function setPublicFlowScopedGucs(
   client: PoolClient,
-  scope: {
-    publicCode?: string | null;
-    tokenHash?: string | null;
-    bookingId?: string | null;
-    clientId?: string | null;
-    idempotencyKey?: string | null;
-  }
+  scope: PgActorContextScope
 ): Promise<void> {
   const activeRole = ACTIVE_TX_ROLES.get(client);
+  const current = ACTIVE_TX_CONTEXTS.get(client);
   if (activeRole && activeRole !== 'PUBLIC_FLOW') {
     throw new PgContextError(
       'PRIVILEGE_ESCALATION',
       `setPublicFlowScopedGucs cannot be called inside a ${activeRole} transaction.`
     );
   }
-  const clauses: string[] = [];
-  const params: string[] = [];
-  if (scope.publicCode !== undefined) {
-    params.push(cleanActorId(scope.publicCode, 'publicCode'));
-    clauses.push(`set_config('app.current_public_code', $${params.length}, true)`);
+  if (!current || current.role !== 'PUBLIC_FLOW') {
+    throw new PgContextError(
+      'MISSING_IDENTITY',
+      'Signed PUBLIC_FLOW actor context is required before setting public-flow scope.'
+    );
   }
-  if (scope.tokenHash !== undefined) {
-    params.push(cleanActorId(scope.tokenHash, 'tokenHash'));
-    clauses.push(`set_config('app.current_token_hash', $${params.length}, true)`);
-  }
-  if (scope.bookingId !== undefined) {
-    params.push(cleanActorId(scope.bookingId, 'bookingId'));
-    clauses.push(`set_config('app.current_booking_id', $${params.length}, true)`);
-  }
-  if (scope.clientId !== undefined) {
-    params.push(cleanActorId(scope.clientId, 'clientId'));
-    clauses.push(`set_config('app.current_client_id', $${params.length}, true)`);
-  }
-  if (scope.idempotencyKey !== undefined) {
-    params.push(cleanActorId(scope.idempotencyKey, 'idempotencyKey'));
-    clauses.push(`set_config('app.current_idempotency_key', $${params.length}, true)`);
-  }
-  if (clauses.length === 0) return;
-  await client.query(`SELECT ${clauses.join(', ')}`, params);
+
+  const mergedScope: PgActorContextScope = {
+    publicCode: scope.publicCode !== undefined ? scope.publicCode || '' : current.publicCode,
+    tokenHash: scope.tokenHash !== undefined ? scope.tokenHash || '' : current.tokenHash,
+    bookingId: scope.bookingId !== undefined ? scope.bookingId || '' : current.bookingId,
+    clientId: scope.clientId !== undefined ? scope.clientId || '' : current.clientId,
+    idempotencyKey:
+      scope.idempotencyKey !== undefined ? scope.idempotencyKey || '' : current.idempotencyKey,
+    challengeId: scope.challengeId !== undefined ? scope.challengeId || '' : current.challengeId,
+  };
+  const normalized = validatePgActorContext({
+    role: current.role,
+    salonId: current.salonId,
+    agentId: current.agentId,
+    userId: current.userId,
+  });
+  await writePgLocalGucs(client, normalized, mergedScope);
 }
 
 export async function applyPgActorContext(
@@ -519,7 +632,18 @@ export async function narrowPublicFlowSalonContext(
   }
   const scoped = createPublicFlowSalonActor(salonId);
   const normalized = validatePgActorContext(scoped);
-  await writePgLocalGucs(client, normalized);
+  const current = ACTIVE_TX_CONTEXTS.get(client);
+  const scope: PgActorContextScope = current
+    ? {
+        publicCode: current.publicCode,
+        tokenHash: current.tokenHash,
+        bookingId: current.bookingId,
+        clientId: current.clientId,
+        idempotencyKey: current.idempotencyKey,
+        challengeId: current.challengeId,
+      }
+    : {};
+  await writePgLocalGucs(client, normalized, scope);
 }
 
 export async function withPgTransaction<T>(
@@ -558,6 +682,7 @@ export async function withPgTransaction<T>(
     throw err;
   } finally {
     ACTIVE_TX_ROLES.delete(client);
+    ACTIVE_TX_CONTEXTS.delete(client);
     client.release();
   }
 }
