@@ -397,52 +397,10 @@ export function createPublicFlowSalonActor(salonId: string): PgActorContext {
   });
 }
 
-type SignedActorClaims = Record<string, string | number>;
-
-const SIGNED_ACTOR_CONTEXTS = new WeakMap<PoolClient, SignedActorClaims>();
-
-function writeSignedActorContext(client: PoolClient, claims: SignedActorClaims): Promise<unknown> {
-  const secretHex = (process.env.PG_ACTOR_CONTEXT_SECRET || '').trim();
-  if (!/^[0-9a-f]{64,}$/.test(secretHex) || secretHex.length % 2 !== 0) {
-    throw new PgContextError(
-      'INVALID_CONTEXT',
-      'PostgreSQL actor signing is not configured for this environment.'
-    );
-  }
-
-  const now = Math.floor(Date.now() / 1000);
-  const payload = JSON.stringify({
-    v: '1',
-    kid: 'v1',
-    iat: now,
-    exp: now + 300,
-    nonce: crypto.randomBytes(16).toString('hex'),
-    ...claims,
-  });
-  const signature = crypto
-    .createHmac('sha256', Buffer.from(secretHex, 'hex'))
-    .update(payload, 'utf8')
-    .digest('hex');
-
-  return client.query(
-    `SELECT
-       set_config('app.actor_context_payload', $1, true),
-       set_config('app.actor_context_signature', $2, true)`,
-    [payload, signature]
-  );
-}
-
 async function writePgLocalGucs(
   client: PoolClient,
   normalized: NormalizedPgActorContext
 ): Promise<void> {
-  const claims: SignedActorClaims = {
-    role: normalized.role,
-    salonId: normalized.salonId,
-    agentId: normalized.agentId,
-    userId: normalized.userId,
-  };
-  SIGNED_ACTOR_CONTEXTS.set(client, claims);
   await client.query(
     `SELECT
        set_config('app.current_user_role', $1, true),
@@ -451,7 +409,6 @@ async function writePgLocalGucs(
        set_config('app.current_user_id', $4, true)`,
     [normalized.role, normalized.salonId, normalized.agentId, normalized.userId]
   );
-  await writeSignedActorContext(client, claims);
 }
 
 async function setPublicFlowScopedGucs(
@@ -471,19 +428,6 @@ async function setPublicFlowScopedGucs(
       `setPublicFlowScopedGucs cannot be called inside a ${activeRole} transaction.`
     );
   }
-  const claims = SIGNED_ACTOR_CONTEXTS.get(client);
-  if (!claims || claims.role !== 'PUBLIC_FLOW') {
-    throw new PgContextError('INVALID_CONTEXT', 'Signed PUBLIC_FLOW actor context is missing.');
-  }
-  const mergedClaims: SignedActorClaims = { ...claims };
-  if (scope.publicCode !== undefined) mergedClaims.publicCode = cleanActorId(scope.publicCode, 'publicCode');
-  if (scope.tokenHash !== undefined) mergedClaims.tokenHash = cleanActorId(scope.tokenHash, 'tokenHash');
-  if (scope.bookingId !== undefined) mergedClaims.bookingId = cleanActorId(scope.bookingId, 'bookingId');
-  if (scope.clientId !== undefined) mergedClaims.clientId = cleanActorId(scope.clientId, 'clientId');
-  if (scope.idempotencyKey !== undefined) mergedClaims.idempotencyKey = cleanActorId(scope.idempotencyKey, 'idempotencyKey');
-  SIGNED_ACTOR_CONTEXTS.set(client, mergedClaims);
-  await writeSignedActorContext(client, mergedClaims);
-
   const clauses: string[] = [];
   const params: string[] = [];
   if (scope.publicCode !== undefined) {
@@ -630,6 +574,7 @@ export async function persistPostgresSnapshotMirror(
     address?: string;
     googleMapsUrl?: string;
     googleReviewUrl?: string;
+    operatingHours?: Record<string, unknown>;
   },
   actor: PgActorContext
 ): Promise<void> {
@@ -673,6 +618,11 @@ export async function persistPostgresSnapshotMirror(
   const enabledLangs: ClientPreferredLang[] =
     normalizedEnabledLangs.length > 0 ? normalizedEnabledLangs : ['en', 'roman_ur', 'ur'];
 
+  const operatingHoursJson =
+    params.operatingHours && typeof params.operatingHours === 'object'
+      ? JSON.stringify(params.operatingHours)
+      : null;
+
   try {
     await withPgTransaction(actor, async (client) => {
       if (normalizedActor.role === 'FOUNDER') {
@@ -682,14 +632,16 @@ export async function persistPostgresSnapshotMirror(
              salon_category, owner_auth_phone, public_contact_phone, public_whatsapp_phone,
              timezone_iana, timezone_offset_hours, currency, currency_code, currency_symbol,
              default_lang, enabled_langs, package_tier, plan_tier, monthly_booking_limit,
-             billing_status, whatsapp_addon_enabled, address, google_maps_url, google_review_url
+             billing_status, whatsapp_addon_enabled, address, google_maps_url, google_review_url,
+             operating_hours
            )
            VALUES (
              $1, $2, $3, $4, $5,
              $6, $7, $8, $9,
              $10, $11, $12, $12, $13,
              $14, $15::text[], $16, $16, $17,
-             $18, FALSE, $19, $20, $21
+             $18, FALSE, $19, $20, $21,
+             COALESCE($22::jsonb, '{}'::jsonb)
            )
            ON CONFLICT (id) DO UPDATE SET
              public_code = COALESCE(salons.public_code, EXCLUDED.public_code),
@@ -711,6 +663,10 @@ export async function persistPostgresSnapshotMirror(
              address = EXCLUDED.address,
              google_maps_url = EXCLUDED.google_maps_url,
              google_review_url = EXCLUDED.google_review_url,
+             operating_hours = CASE
+               WHEN $22::jsonb IS NOT NULL THEN $22::jsonb
+               ELSE salons.operating_hours
+             END,
              updated_at = NOW()`,
           [
             params.salonId,
@@ -734,6 +690,7 @@ export async function persistPostgresSnapshotMirror(
             params.address || '',
             params.googleMapsUrl || '',
             params.googleReviewUrl || '',
+            operatingHoursJson,
           ]
         );
         return;
@@ -792,14 +749,16 @@ export async function persistPostgresSnapshotMirror(
            salon_category, owner_auth_phone, public_contact_phone, public_whatsapp_phone,
            timezone_iana, timezone_offset_hours, currency, currency_code, currency_symbol,
            default_lang, enabled_langs, package_tier, plan_tier, monthly_booking_limit,
-           billing_status, whatsapp_addon_enabled, address, google_maps_url, google_review_url
+           billing_status, whatsapp_addon_enabled, address, google_maps_url, google_review_url,
+           operating_hours
          )
          VALUES (
            $1, $2, $3, $4, $5,
            $6, $7, $8, $9,
            $10, $11, $12, $12, $13,
            $14, $15::text[], $16, $16, $17,
-           'PENDING_ACTIVATION', FALSE, $18, $19, $20
+           'PENDING_ACTIVATION', FALSE, $18, $19, $20,
+           COALESCE($21::jsonb, '{}'::jsonb)
          )
          ON CONFLICT (id) DO UPDATE SET
            public_code = COALESCE(salons.public_code, EXCLUDED.public_code),
@@ -817,6 +776,10 @@ export async function persistPostgresSnapshotMirror(
            address = EXCLUDED.address,
            google_maps_url = EXCLUDED.google_maps_url,
            google_review_url = EXCLUDED.google_review_url,
+           operating_hours = CASE
+             WHEN $21::jsonb IS NOT NULL THEN $21::jsonb
+             ELSE salons.operating_hours
+           END,
            updated_at = NOW()`,
         [
           params.salonId,
@@ -839,6 +802,7 @@ export async function persistPostgresSnapshotMirror(
           params.address || '',
           params.googleMapsUrl || '',
           params.googleReviewUrl || '',
+          operatingHoursJson,
         ]
       );
     });
@@ -967,122 +931,6 @@ export async function findSalonByPublicCodeInPostgres(
   }
 }
 
-export async function upsertPublicClientProfileInPostgres(params: {
-  salonId: string;
-  publicCode: string;
-  clientName: string;
-  phoneE164: string;
-  preferredLang: string;
-}): Promise<string> {
-  const cleanPublicCode = typeof params.publicCode === 'string' ? params.publicCode.trim() : '';
-  const cleanPhone = typeof params.phoneE164 === 'string' ? params.phoneE164.trim() : '';
-  const cleanName = typeof params.clientName === 'string' ? params.clientName.trim() : '';
-  if (!cleanPublicCode.startsWith('wc_') || !cleanPhone || !cleanName) {
-    throw new PgContextError('INVALID_CONTEXT', 'Public customer profile requires a resolved salon, full name, and E.164 phone.');
-  }
-
-  return withPgTransaction(createPublicFlowSalonActor(params.salonId), async (client) => {
-    await setPublicFlowScopedGucs(client, { publicCode: cleanPublicCode });
-    const result = await client.query<{ id: string }>(
-      `SELECT upsert_public_booking_client($1, $2, $3, $4, $5) AS id`,
-      [
-        params.salonId,
-        `cli-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`,
-        cleanName,
-        cleanPhone,
-        params.preferredLang,
-      ]
-    );
-    const clientId = result.rows[0]?.id;
-    if (!clientId) throw new Error('PostgreSQL did not return the saved customer ID.');
-    return clientId;
-  });
-}
-
-export interface PgPublicClientProfile {
-  id: string;
-  name: string;
-  phoneE164: string;
-  preferredLang: ClientPreferredLang;
-  totalVisits: number;
-  lastServiceIds: string[];
-  lastStylistName: string | null;
-  marketingOptedIn: boolean;
-}
-
-/**
- * Resolve a signed returning-customer identity against the same salon's
- * PostgreSQL row. The PUBLIC_FLOW RLS policy permits this read only after the
- * verified token's clientId is bound into the signed transaction context.
- */
-export async function getPublicClientProfileFromPostgres(params: {
-  salonId: string;
-  publicCode: string;
-  clientId: string;
-}): Promise<PgPublicClientProfile | null> {
-  const cleanCode = typeof params.publicCode === 'string' ? params.publicCode.trim() : '';
-  const cleanSalonId = typeof params.salonId === 'string' ? params.salonId.trim() : '';
-  const cleanClientId = typeof params.clientId === 'string' ? params.clientId.trim() : '';
-  if (!cleanCode.startsWith('wc_') || !cleanSalonId || !cleanClientId) return null;
-
-  const pool = getPgPool();
-  if (!pool) {
-    if (isProductionEnv()) {
-      throw new Error('PostgreSQL pool unavailable for returning customer profile lookup.');
-    }
-    return null;
-  }
-
-  return withPgTransaction(createPublicFlowLookupActor(), async (client) => {
-    await setPublicFlowScopedGucs(client, { publicCode: cleanCode });
-    const salonRes = await client.query<{ id: string }>(
-      'SELECT id FROM public.salons WHERE public_code = $1 LIMIT 1',
-      [cleanCode]
-    );
-    const resolvedSalonId = salonRes.rows[0]?.id;
-    if (!resolvedSalonId || resolvedSalonId !== cleanSalonId) return null;
-
-    await narrowPublicFlowSalonContext(client, resolvedSalonId);
-    await setPublicFlowScopedGucs(client, { clientId: cleanClientId });
-
-    const result = await client.query<{
-      id: string;
-      name: string;
-      phone_e164: string;
-      preferred_lang: string;
-      total_visits: number;
-      last_service_ids: string[] | null;
-      last_stylist_name: string | null;
-      marketing_opted_in: boolean;
-    }>(
-      `SELECT c.id, c.name,
-              COALESCE(NULLIF(c.phone_e164, ''), c.phone) AS phone_e164,
-              COALESCE(NULLIF(c.preferred_lang, ''), NULLIF(c.preferred_language, ''), 'en') AS preferred_lang,
-              c.total_visits, c.last_service_ids, st.name AS last_stylist_name,
-              c.marketing_opted_in
-       FROM public.clients c
-       LEFT JOIN public.stylists st
-         ON st.id = c.last_stylist_id AND st.salon_id = c.salon_id
-       WHERE c.salon_id = $1 AND c.id = $2
-       LIMIT 1`,
-      [resolvedSalonId, cleanClientId]
-    );
-    const row = result.rows[0];
-    if (!row) return null;
-
-    return {
-      id: row.id,
-      name: row.name,
-      phoneE164: row.phone_e164,
-      preferredLang: normalizeClientPreferredLang(row.preferred_lang),
-      totalVisits: Number(row.total_visits || 0),
-      lastServiceIds: Array.isArray(row.last_service_ids) ? row.last_service_ids.map(String) : [],
-      lastStylistName: row.last_stylist_name || null,
-      marketingOptedIn: Boolean(row.marketing_opted_in),
-    };
-  });
-}
-
 export async function recordBookingInPostgres(params: {
   salonPublicCode: string;
   bookingRef: string;
@@ -1102,10 +950,7 @@ export async function recordBookingInPostgres(params: {
   monthlyLimit: number;
   accessTokenHash: string;
   accessTokenExpiresAtIso: string;
-}): Promise<
-  | { ok: true; duplicate?: boolean }
-  | { ok: false; code: 'OVERLAP' | 'DB_UNAVAILABLE'; error: string }
-> {
+}): Promise<{ ok: true } | { ok: false; code: 'OVERLAP' | 'DB_UNAVAILABLE'; error: string }> {
   const cleanCode = typeof params.salonPublicCode === 'string' ? params.salonPublicCode.trim() : '';
   if (!cleanCode || !cleanCode.startsWith('wc_')) {
     return {
@@ -1154,38 +999,11 @@ export async function recordBookingInPostgres(params: {
       });
 
       if (params.idempotencyKey) {
-        const dup = await client.query<{ id: string }>(
+        const dup = await client.query(
           `SELECT id FROM bookings WHERE salon_id = $1 AND idempotency_key = $2 LIMIT 1`,
           [salonId, params.idempotencyKey]
         );
-        if (dup.rows.length > 0) {
-          const existingBookingId = dup.rows[0].id;
-          // A retried browser request gets the same deterministic token. Ensure that token
-          // remains attached to the already-committed booking without incrementing quota.
-          await setPublicFlowScopedGucs(client, {
-            tokenHash: params.accessTokenHash,
-            bookingId: existingBookingId,
-            idempotencyKey: params.idempotencyKey,
-          });
-          const existingToken = await client.query<{ booking_id: string }>(
-            `SELECT booking_id
-             FROM booking_access_tokens
-             WHERE token_hash = $1 AND salon_id = $2
-             LIMIT 1`,
-            [params.accessTokenHash, salonId]
-          );
-          if (
-            existingToken.rows.length === 0 ||
-            existingToken.rows[0].booking_id !== existingBookingId
-          ) {
-            return {
-              ok: false as const,
-              code: 'DB_UNAVAILABLE' as const,
-              error: 'The original booking exists but its secure management token could not be verified.',
-            };
-          }
-          return { ok: true as const, duplicate: true as const };
-        }
+        if (dup.rows.length > 0) return { ok: true as const };
       }
 
       const generatedClientId = `cli-${Date.now().toString(36)}-${Math.random()
@@ -1202,10 +1020,6 @@ export async function recordBookingInPostgres(params: {
         ]
       );
       const clientId = cliRes.rows[0].id;
-
-      // The bookings INSERT policy requires the client ID to be explicitly scoped
-      // in the same PUBLIC_FLOW transaction after the client upsert resolves it.
-      await setPublicFlowScopedGucs(client, { clientId });
 
       const styRes = await client.query<{ id: string }>(
         `SELECT id
@@ -2831,59 +2645,6 @@ export async function completeAppointmentAndRecordVisitInPostgres(
   }
 }
 
-export interface PgPublicQrRegistrationRecord {
-  id: string;
-  name: string;
-  phone: string;
-  registeredAt: string;
-}
-
-export async function listRecentPublicQrRegistrationsFromPostgres(
-  salonId: string,
-  actor: PgActorContext
-): Promise<{ publicCode: string; registrations: PgPublicQrRegistrationRecord[] } | null> {
-  assertOwnerOrFounderActor(actor, salonId, 'listRecentPublicQrRegistrations');
-  const pool = getPgPool();
-  if (!pool) return null;
-
-  return withPgTransaction(actor, async (client) => {
-    const salonRes = await client.query<{ public_code: string | null }>(
-      `SELECT public_code FROM salons WHERE id = $1 LIMIT 1`,
-      [salonId]
-    );
-    const publicCode = salonRes.rows[0]?.public_code || '';
-    if (!publicCode.startsWith('wc_')) {
-      return { publicCode: '', registrations: [] };
-    }
-
-    const result = await client.query<{
-      id: string;
-      name: string;
-      phone: string;
-      registered_at: string | Date;
-    }>(
-      `SELECT id, name, COALESCE(NULLIF(phone_e164, ''), phone) AS phone,
-              public_qr_registered_at AS registered_at
-       FROM clients
-       WHERE salon_id = $1
-         AND public_qr_registered_at >= NOW() - INTERVAL '24 hours'
-       ORDER BY public_qr_registered_at DESC
-       LIMIT 100`,
-      [salonId]
-    );
-
-    return {
-      publicCode,
-      registrations: result.rows.map((row) => ({
-        id: row.id,
-        name: row.name,
-        phone: row.phone,
-        registeredAt: toIsoString(row.registered_at),
-      })),
-    };
-  });
-}
-
 export async function listSalonBookingsFromPostgres(
   salonId: string,
   actor: PgActorContext
@@ -2934,4 +2695,424 @@ export async function listSalonBookingsFromPostgres(
     };
   });
 }
+
+export async function syncSalonServicesInPostgres(
+  salonId: string,
+  services: Array<{
+    name: string;
+    price: number;
+    durationMins?: number;
+    bufferAfterMins?: number;
+    active?: boolean;
+    eligibleStylists?: string[];
+    translations?: Record<string, string>;
+  }>,
+  actor: PgActorContext
+): Promise<void> {
+  assertOwnerOrFounderActor(actor, salonId, 'syncSalonServicesInPostgres');
+
+  const pool = getPgPool();
+  if (!pool || !Array.isArray(services) || services.length === 0) return;
+
+  try {
+    await withPgTransaction(actor, async (client) => {
+      for (const svc of services.slice(0, 30)) {
+        const cleanName = typeof svc?.name === 'string' ? svc.name.trim() : '';
+        if (!cleanName) continue;
+        const price = Math.max(0, Math.round(Number(svc.price) || 0));
+        const durationMins = Math.min(480, Math.max(5, Math.round(Number(svc.durationMins) || 35)));
+        const bufferAfterMins = Math.min(120, Math.max(0, Math.round(Number(svc.bufferAfterMins) || 0)));
+        const isActive = svc.active !== false;
+        const translationsJson = JSON.stringify(svc.translations || {});
+
+        const existingRes = await client.query<{ id: string }>(
+          `SELECT id
+           FROM services
+           WHERE salon_id = $1
+             AND LOWER(BTRIM(name)) = LOWER(BTRIM($2))
+           LIMIT 1`,
+          [salonId, cleanName]
+        );
+
+        let serviceId = existingRes.rows[0]?.id || '';
+        if (serviceId) {
+          await client.query(
+            `UPDATE services
+             SET price = $2,
+                 duration_mins = $3,
+                 buffer_after_mins = $4,
+                 active = $5,
+                 is_active = $5,
+                 translations = CASE
+                   WHEN $6::jsonb <> '{}'::jsonb THEN $6::jsonb
+                   ELSE translations
+                 END
+             WHERE id = $1 AND salon_id = $7`,
+            [serviceId, price, durationMins, bufferAfterMins, isActive, translationsJson, salonId]
+          );
+        } else {
+          const insRes = await client.query<{ id: string }>(
+            `INSERT INTO services (
+               salon_id, name, price, duration_mins, buffer_after_mins,
+               translations, active, is_active
+             )
+             VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $7)
+             RETURNING id`,
+            [salonId, cleanName, price, durationMins, bufferAfterMins, translationsJson, isActive]
+          );
+          serviceId = insRes.rows[0]?.id || '';
+        }
+
+        if (serviceId && Array.isArray(svc.eligibleStylists)) {
+          await client.query(`DELETE FROM service_stylists WHERE service_id = $1`, [serviceId]);
+          for (const stylistName of svc.eligibleStylists.slice(0, 20)) {
+            const stRes = await client.query<{ id: string }>(
+              `SELECT id
+               FROM stylists
+               WHERE salon_id = $1
+                 AND LOWER(BTRIM(name)) = LOWER(BTRIM($2))
+                 AND active = TRUE
+               LIMIT 1`,
+              [salonId, stylistName]
+            );
+            const stylistId = stRes.rows[0]?.id;
+            if (stylistId) {
+              await client.query(
+                `INSERT INTO service_stylists (service_id, stylist_id)
+                 VALUES ($1, $2)
+                 ON CONFLICT (service_id, stylist_id) DO NOTHING`,
+                [serviceId, stylistId]
+              );
+            }
+          }
+        }
+      }
+    });
+  } catch (err) {
+    if (err instanceof PgContextError) throw err;
+    console.warn('Postgres service sync warning (non-fatal):', err);
+    if (isProductionEnv()) {
+      throw err;
+    }
+  }
+}
+
+export async function upsertPublicClientProfileInPostgres(params: {
+  salonId: string;
+  generatedId: string;
+  name: string;
+  phoneE164: string;
+  preferredLang: ClientPreferredLang;
+}): Promise<{ ok: true; clientId: string } | { ok: false }> {
+  const pool = getPgPool();
+  if (!pool) return { ok: false };
+
+  try {
+    return await withPgTransaction(createPublicFlowSalonActor(params.salonId), async (client) => {
+      const res = await client.query<{ id: string }>(
+        `SELECT upsert_public_booking_client($1, $2, $3, $4, $5) AS id`,
+        [
+          params.salonId,
+          params.generatedId,
+          params.name,
+          params.phoneE164,
+          params.preferredLang,
+        ]
+      );
+      const id = res.rows[0]?.id;
+      return id ? { ok: true as const, clientId: id } : { ok: false as const };
+    });
+  } catch (err) {
+    if (err instanceof PgContextError) throw err;
+    console.warn('Postgres public client profile upsert fallback:', err);
+    return { ok: false };
+  }
+}
+
+export async function fetchPublicClientByIdFromPostgres(
+  salonId: string,
+  clientId: string
+): Promise<PgClientVisitRecord | null> {
+  const pool = getPgPool();
+  if (!pool || !salonId || !clientId) return null;
+
+  try {
+    return await withPgTransaction(createPublicFlowSalonActor(salonId), async (client) => {
+      await setPublicFlowScopedGucs(client, { clientId });
+      const res = await client.query<{
+        id: string;
+        salon_id: string;
+        name: string;
+        phone: string;
+        preferred_language: string | null;
+        birth_day_month: string | null;
+        last_completed_visit_at: string | Date | null;
+        total_visits: number | null;
+      }>(
+        `SELECT id, salon_id, name,
+                COALESCE(NULLIF(phone_e164, ''), phone) AS phone,
+                COALESCE(NULLIF(preferred_lang, ''), preferred_language) AS preferred_language,
+                COALESCE(birth_day_month, birth_date, '') AS birth_day_month,
+                last_completed_visit_at,
+                COALESCE(total_visits, 0) AS total_visits
+         FROM clients
+         WHERE salon_id = $1 AND id = $2
+         LIMIT 1`,
+        [salonId, clientId]
+      );
+      if (res.rows.length === 0) return null;
+      const r = res.rows[0];
+      return {
+        id: r.id,
+        salonId: r.salon_id,
+        name: r.name,
+        phone: r.phone,
+        preferredLanguage: r.preferred_language
+          ? normalizeClientPreferredLang(r.preferred_language, 'en')
+          : 'en',
+        birthDate: r.birth_day_month || '',
+        lastCompletedVisitAt: r.last_completed_visit_at
+          ? toIsoString(r.last_completed_visit_at)
+          : null,
+        totalVisits: Number(r.total_visits ?? 0),
+      };
+    });
+  } catch (err) {
+    if (err instanceof PgContextError) throw err;
+    console.warn('Postgres public client lookup fallback:', err);
+    return null;
+  }
+}
+
+export interface PgPublicSalonConfigSnapshot {
+  salonId: string;
+  publicCode: string;
+  operatingHours: Record<string, unknown> | null;
+  stylists: Array<{ id: string; name: string; chairLabel: string; active: boolean }>;
+  services: Array<{
+    id: string;
+    name: string;
+    price: number;
+    durationMins: number;
+    bufferAfterMins: number;
+    active: boolean;
+    eligibleStylists: string[];
+    translations: Record<string, string>;
+  }>;
+  deals: Array<{
+    id: string;
+    salonId: string;
+    title: string;
+    description: string;
+    discountType: 'PCT' | 'FIXED' | 'BUNDLE_PRICE';
+    discountValue: number;
+    serviceIds: string[];
+    startsAt: string;
+    expiresAt: string;
+    active: boolean;
+    createdAt: string;
+  }>;
+}
+
+export async function fetchPublicSalonConfigSnapshotFromPostgres(
+  salonId: string
+): Promise<PgPublicSalonConfigSnapshot | null> {
+  const pool = getPgPool();
+  if (!pool || !salonId) return null;
+
+  try {
+    return await withPgTransaction(createPublicFlowSalonActor(salonId), async (client) => {
+      const salonRes = await client.query<{
+        id: string;
+        public_code: string | null;
+        operating_hours: Record<string, unknown> | null;
+      }>(
+        `SELECT id, public_code, operating_hours
+         FROM salons
+         WHERE id = $1
+         LIMIT 1`,
+        [salonId]
+      );
+      if (salonRes.rows.length === 0) return null;
+      const sRow = salonRes.rows[0];
+
+      const stylistsRes = await client.query<{
+        id: string;
+        name: string;
+        chair_label: string;
+        active: boolean;
+      }>(
+        `SELECT id, name, chair_label, active
+         FROM stylists
+         WHERE salon_id = $1 AND active = TRUE
+         ORDER BY created_at ASC`,
+        [salonId]
+      );
+
+      const servicesRes = await client.query<{
+        id: string;
+        name: string;
+        price: number;
+        duration_mins: number;
+        buffer_after_mins: number;
+        active: boolean;
+        translations: Record<string, string> | null;
+        eligible_stylists: string[] | null;
+      }>(
+        `SELECT sv.id, sv.name, sv.price, sv.duration_mins, sv.buffer_after_mins,
+                COALESCE(sv.active, sv.is_active, TRUE) AS active,
+                sv.translations,
+                COALESCE(
+                  array_agg(st.name) FILTER (WHERE st.name IS NOT NULL),
+                  ARRAY[]::text[]
+                ) AS eligible_stylists
+         FROM services sv
+         LEFT JOIN service_stylists ss ON ss.service_id = sv.id
+         LEFT JOIN stylists st ON st.id = ss.stylist_id AND st.active = TRUE
+         WHERE sv.salon_id = $1
+           AND COALESCE(sv.active, sv.is_active, TRUE) = TRUE
+         GROUP BY sv.id, sv.name, sv.price, sv.duration_mins, sv.buffer_after_mins, sv.active, sv.is_active, sv.translations, sv.created_at
+         ORDER BY sv.created_at ASC`,
+        [salonId]
+      );
+
+      const dealsRes = await client.query<{
+        id: string;
+        salon_id: string;
+        title: string;
+        description: string;
+        discount_type: 'PCT' | 'FIXED' | 'BUNDLE_PRICE';
+        discount_value: number;
+        service_ids: string[] | null;
+        starts_at: string | Date;
+        expires_at: string | Date;
+        active: boolean;
+        created_at: string | Date;
+      }>(
+        `SELECT id, salon_id, title, description, discount_type, discount_value,
+                service_ids::text[] AS service_ids, starts_at, expires_at, active, created_at
+         FROM deals
+         WHERE salon_id = $1
+           AND active = TRUE
+           AND expires_at > NOW()
+         ORDER BY created_at DESC`,
+        [salonId]
+      );
+
+      return {
+        salonId: sRow.id,
+        publicCode: sRow.public_code || '',
+        operatingHours:
+          sRow.operating_hours &&
+          typeof sRow.operating_hours === 'object' &&
+          Object.keys(sRow.operating_hours).length > 0
+            ? sRow.operating_hours
+            : null,
+        stylists: stylistsRes.rows.map((r) => ({
+          id: r.id,
+          name: r.name,
+          chairLabel: r.chair_label,
+          active: Boolean(r.active),
+        })),
+        services: servicesRes.rows.map((r) => ({
+          id: r.id,
+          name: r.name,
+          price: Number(r.price ?? 0),
+          durationMins: Number(r.duration_mins ?? 35),
+          bufferAfterMins: Number(r.buffer_after_mins ?? 0),
+          active: Boolean(r.active),
+          eligibleStylists: Array.isArray(r.eligible_stylists) ? r.eligible_stylists : [],
+          translations:
+            r.translations && typeof r.translations === 'object' ? r.translations : {},
+        })),
+        deals: dealsRes.rows.map((d) => ({
+          id: d.id,
+          salonId: d.salon_id,
+          title: d.title,
+          description: d.description || '',
+          discountType: d.discount_type,
+          discountValue: Number(d.discount_value ?? 0),
+          serviceIds: Array.isArray(d.service_ids) ? d.service_ids : [],
+          startsAt: toIsoString(d.starts_at),
+          expiresAt: toIsoString(d.expires_at),
+          active: Boolean(d.active),
+          createdAt: toIsoString(d.created_at),
+        })),
+      };
+    });
+  } catch (err) {
+    if (err instanceof PgContextError) throw err;
+    console.warn('Postgres public salon config snapshot fallback:', err);
+    return null;
+  }
+}
+
+export async function seedStagingSalonInPostgres(params: {
+  salonId: string;
+  publicCode: string;
+  salonName: string;
+  ownerName: string;
+  ownerAuthPhone: string;
+  publicContactPhone: string;
+  publicWhatsappPhone?: string;
+  salonCategory: 'MENS' | 'LADIES';
+  timezoneIana: string;
+  timezoneOffsetHours: number;
+  currencyCode: string;
+  currencySymbol: string;
+  defaultLang: string;
+  enabledLangs: string[];
+  address: string;
+  googleMapsUrl: string;
+  googleReviewUrl: string;
+  operatingHours: Record<string, unknown>;
+  stylists: string[];
+  services: Array<{
+    name: string;
+    price: number;
+    durationMins: number;
+    bufferAfterMins?: number;
+    translations?: Record<string, string>;
+  }>;
+}): Promise<{ ok: boolean; reason?: string }> {
+  // Strictly prohibited in live production Vercel/runtime environments.
+  if (process.env.VERCEL_ENV === 'production' || (isProductionEnv() && process.env.WORKCRAFT_STAGING_SEED_ALLOWED !== 'true')) {
+    return { ok: false, reason: 'Staging salon seeder is blocked in production.' };
+  }
+
+  const pool = getPgPool();
+  if (!pool) return { ok: false, reason: 'PostgreSQL pool is not configured.' };
+
+  const founderActor: PgActorContext = { role: 'FOUNDER', userId: 'staging-seed-founder' };
+  await persistPostgresSnapshotMirror(
+    {
+      salonId: params.salonId,
+      publicCode: params.publicCode,
+      salonName: params.salonName,
+      ownerName: params.ownerName,
+      ownerAuthPhone: params.ownerAuthPhone,
+      publicContactPhone: params.publicContactPhone,
+      publicWhatsappPhone: params.publicWhatsappPhone,
+      salonCategory: params.salonCategory,
+      timezoneIana: params.timezoneIana,
+      timezoneOffsetHours: params.timezoneOffsetHours,
+      currencyCode: params.currencyCode,
+      currencySymbol: params.currencySymbol,
+      defaultLang: params.defaultLang,
+      enabledLangs: params.enabledLangs,
+      planTier: 'PRO++',
+      monthlyLimit: 3000,
+      billingStatus: 'ACTIVE',
+      address: params.address,
+      googleMapsUrl: params.googleMapsUrl,
+      googleReviewUrl: params.googleReviewUrl,
+      operatingHours: params.operatingHours,
+    },
+    founderActor
+  );
+  await syncSalonStylistsInPostgres(params.salonId, params.stylists, founderActor);
+  await syncSalonServicesInPostgres(params.salonId, params.services, founderActor);
+  return { ok: true };
+}
+
 
