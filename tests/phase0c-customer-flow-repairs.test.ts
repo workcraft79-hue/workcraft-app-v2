@@ -10,17 +10,20 @@ delete process.env.UPSTASH_REDIS_REST_URL;
 delete process.env.UPSTASH_REDIS_REST_TOKEN;
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'phase0c-offline-test-jwt-secret-key-32bytes';
-process.env.PG_ACTOR_CONTEXT_SECRET = process.env.PG_ACTOR_CONTEXT_SECRET || '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
 import { createApiApp } from '../server/app.js';
 import {
+  DatabaseUnavailableError,
   createCustomerFlowBooking,
   getAvailableSlotsAndBarbers,
   getCustomerExperienceConfigAsync,
+  resolveSalonIdByPublicCodeAsync,
+  saveFirstTimeClientProfileAsync,
   updateRetentionSettings,
 } from '../server/conciergeEngine.js';
 import {
   createPublicFlowSalonActor,
+  parseSafePgTargetDiagnostics,
   recordBookingInPostgres,
   seedStagingSalonInPostgres,
   setPgPoolOverrideForTests,
@@ -1322,11 +1325,21 @@ test('Service catalogue authority: booking rejects stale/inactive/deleted PG ser
   );
   const localCfg = await getCustomerExperienceConfigAsync('1');
   assert.equal(localCfg.services.some((s) => s.id === 'local-cut-1'), true);
+  const localAvail = await getAvailableSlotsAndBarbers({
+    salonId: '1',
+    date: '2026-12-09',
+    durationMins: 35,
+    serviceIds: ['local-cut-1'],
+    actor: createPublicFlowSalonActor('1'),
+  });
+  const openLocalSlot = localAvail.slots.find((s) => s.barbers.some((b) => b.available));
+  assert.ok(openLocalSlot);
+  const openLocalBarber = openLocalSlot.barbers.find((b) => b.available)!;
   const localBookRes = await createCustomerFlowBooking('1', {
     serviceIds: ['local-cut-1'],
     appointmentDate: '2026-12-09',
-    timeSlot: '04:00 PM',
-    barberName: 'Master Aslam',
+    timeSlot: openLocalSlot.timeSlot,
+    barberName: openLocalBarber.name,
     countryCode: '+971',
     clientPhone: '050 777 8899',
     clientName: 'Local Mode Guest',
@@ -1337,5 +1350,215 @@ test('Service catalogue authority: booking rejects stale/inactive/deleted PG ser
     assert.ok(localBookRes.payload.appointment);
     assert.equal(localBookRes.payload.appointment.price, 700);
     assert.equal(localBookRes.payload.appointment.durationMins, 40);
+  }
+});
+
+test('Repair 1: PG-authoritative salon identity, fail-closed snapshots (503), empty stylists/services, durable profile upsert, and safe DB diagnostics', async () => {
+  // Safe DB target diagnostics never expose credentials or query params
+  const diag = parseSafePgTargetDiagnostics(
+    'postgresql://workcraft_user:TopSecretPass123!@ep-staging-branch-42.us-east-2.aws.neon.tech:5432/workcraft_staging?sslmode=require&options=project%3D123'
+  );
+  assert.deepEqual(diag, {
+    host: 'ep-staging-branch-42.us-east-2.aws.neon.tech',
+    database: 'workcraft_staging',
+  });
+  const badDiag = parseSafePgTargetDiagnostics('not-a-valid-url');
+  assert.deepEqual(badDiag, { host: 'unparseable', database: 'unknown' });
+
+  // 1. Local seeded salon code ('wc_7k9m2p4x8q2a') MUST NOT validate when salon is absent from connected Postgres
+  const emptySalonDb = createRepairMockPgPool({ salons: [] });
+  setPgPoolOverrideForTests(emptySalonDb.pool);
+  const srvMissing = await startTestServer();
+  try {
+    const resolvedMissing = await resolveSalonIdByPublicCodeAsync('wc_7k9m2p4x8q2a');
+    assert.equal(resolvedMissing, null);
+
+    const cx404 = await fetch(
+      `${srvMissing.baseUrl}/api/public/salons/wc_7k9m2p4x8q2a/customer-experience`
+    );
+    assert.equal(cx404.status, 404);
+
+    // 2 & 3. Missing PG snapshots for salon '1' must fail closed with DatabaseUnavailableError (503)
+    await assert.rejects(
+      () => getCustomerExperienceConfigAsync('1'),
+      (err: unknown) => err instanceof DatabaseUnavailableError && err.statusCode === 503
+    );
+
+    await assert.rejects(
+      () =>
+        getAvailableSlotsAndBarbers({
+          salonId: '1',
+          date: '2026-12-10',
+          durationMins: 35,
+          actor: createPublicFlowSalonActor('1'),
+        }),
+      (err: unknown) => err instanceof DatabaseUnavailableError && err.statusCode === 503
+    );
+  } finally {
+    await srvMissing.close();
+    setPgPoolOverrideForTests(null);
+  }
+
+  // Simulate DB outage during publicCode lookup & API routes -> 503 (distinguished from 404 missing salon)
+  const outagePool = {
+    async connect() {
+      throw new Error('ECONNREFUSED simulated staging outage');
+    },
+    async query() {
+      throw new Error('ECONNREFUSED simulated staging outage');
+    },
+    async end() {},
+  } as unknown as Pool;
+  setPgPoolOverrideForTests(outagePool);
+  const srvOutage = await startTestServer();
+  try {
+    await assert.rejects(
+      () => resolveSalonIdByPublicCodeAsync('wc_7k9m2p4x8q2a'),
+      (err: unknown) => err instanceof DatabaseUnavailableError && err.statusCode === 503
+    );
+    const cx503 = await fetch(
+      `${srvOutage.baseUrl}/api/public/salons/wc_7k9m2p4x8q2a/customer-experience`
+    );
+    assert.equal(cx503.status, 503);
+    const cx503Body = (await cx503.json()) as { code?: string };
+    assert.equal(cx503Body.code, 'DB_UNAVAILABLE');
+
+    const avail503 = await fetch(
+      `${srvOutage.baseUrl}/api/public/salons/wc_7k9m2p4x8q2a/availability?date=2026-12-10`
+    );
+    assert.equal(avail503.status, 503);
+  } finally {
+    await srvOutage.close();
+    setPgPoolOverrideForTests(null);
+  }
+
+  // Snapshot publicCode mismatch for salon '1' fails closed (503) via HTTP /customer-experience
+  const mismatchPool = createRepairMockPgPool({
+    salons: [buildSevenCutsMockSalon({ public_code: 'wc_different_salon' })],
+  });
+  setPgPoolOverrideForTests(mismatchPool.pool);
+  try {
+    await assert.rejects(
+      () => getCustomerExperienceConfigAsync('1'),
+      (err: unknown) => err instanceof DatabaseUnavailableError && err.statusCode === 503
+    );
+  } finally {
+    setPgPoolOverrideForTests(null);
+  }
+
+  // 4 & 5. Empty PostgreSQL stylists & services remain empty (never fall back to local seeded barbers/services)
+  const emptyArraysDb = createRepairMockPgPool({
+    salons: [buildSevenCutsMockSalon()],
+    stylists: [],
+    services: [],
+  });
+  setPgPoolOverrideForTests(emptyArraysDb.pool);
+  try {
+    const cxEmpty = await getCustomerExperienceConfigAsync('1');
+    assert.deepEqual(cxEmpty.services, []);
+    assert.deepEqual(cxEmpty.barbers, []);
+
+    const availEmpty = await getAvailableSlotsAndBarbers({
+      salonId: '1',
+      date: '2026-12-10',
+      durationMins: 35,
+      actor: createPublicFlowSalonActor('1'),
+    });
+    assert.deepEqual(availEmpty.barbers, []);
+    assert.deepEqual(availEmpty.slots, []);
+  } finally {
+    setPgPoolOverrideForTests(null);
+  }
+
+  // 6. Failed PostgreSQL customer-profile upsert fails closed (503) and issues NO token or share link
+  const baseProfilePool = createRepairMockPgPool({
+    salons: [buildSevenCutsMockSalon()],
+    stylists: [
+      {
+        id: '00000000-0000-4000-9000-000000000001',
+        salon_id: '1',
+        name: 'Master Aslam',
+        chair_label: 'Chair 1',
+        active: true,
+      },
+    ],
+  });
+  const failingUpsertPool = {
+    async connect() {
+      const inner = await baseProfilePool.pool.connect();
+      return {
+        async query(text: string, params?: unknown[]) {
+          if (text.includes('upsert_public_booking_client')) {
+            throw new Error('PG upsert failure simulated');
+          }
+          return inner.query(text, params);
+        },
+        release() {
+          inner.release();
+        },
+      } as unknown as PoolClient;
+    },
+    async query(text: string, params?: unknown[]) {
+      if (text.includes('upsert_public_booking_client')) {
+        throw new Error('PG upsert failure simulated');
+      }
+      return baseProfilePool.pool.query(text, params);
+    },
+    async end() {},
+  } as unknown as Pool;
+
+  setPgPoolOverrideForTests(failingUpsertPool);
+  const srvFailUpsert = await startTestServer();
+  try {
+    const failDirect = await saveFirstTimeClientProfileAsync('wc_7k9m2p4x8q2a', {
+      name: 'Zainab Khan',
+      countryCode: '+971',
+      phone: '050 444 5566',
+      preferredLanguage: 'en',
+    });
+    assert.equal(failDirect.ok, false);
+    if (!failDirect.ok) {
+      assert.equal(failDirect.statusCode, 503);
+    }
+    assert.equal('cookieToken' in failDirect, false);
+    assert.equal('personalReturningShareUrl' in failDirect, false);
+
+    const failHttp = await fetch(
+      `${srvFailUpsert.baseUrl}/api/public/salons/wc_7k9m2p4x8q2a/client-profile`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Zainab Khan',
+          countryCode: '+971',
+          phone: '050 444 5566',
+          preferredLanguage: 'en',
+        }),
+      }
+    );
+    assert.equal(failHttp.status, 503);
+    assert.equal(failHttp.headers.get('set-cookie'), null);
+    const failHttpBody = (await failHttp.json()) as { ok: boolean; personalReturningShareUrl?: string };
+    assert.equal(failHttpBody.ok, false);
+    assert.equal(failHttpBody.personalReturningShareUrl, undefined);
+    assert.equal(baseProfilePool.state.clients.length, 0);
+  } finally {
+    await srvFailUpsert.close();
+    setPgPoolOverrideForTests(null);
+  }
+
+  // 7 & 8. Non-PostgreSQL mode remains intact for local resolution, experience, availability, and registration
+  setPgPoolOverrideForTests(null);
+  const localSalonId = await resolveSalonIdByPublicCodeAsync('wc_7k9m2p4x8q2a');
+  assert.equal(localSalonId, '1');
+  const localSave = await saveFirstTimeClientProfileAsync('wc_7k9m2p4x8q2a', {
+    name: 'Offline Dev Client',
+    countryCode: '+971',
+    phone: '050 666 7788',
+    preferredLanguage: 'en',
+  });
+  assert.equal(localSave.ok, true);
+  if (localSave.ok) {
+    assert.ok(localSave.personalReturningShareUrl.includes('?c='));
   }
 });
