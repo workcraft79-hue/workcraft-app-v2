@@ -1177,15 +1177,16 @@ export async function resolveSalonIdByPublicCodeAsync(publicCode: string): Promi
   if (!clean || !clean.startsWith('wc_')) {
     return null;
   }
-  const localMatch = resolveSalonIdByPublicCode(clean);
-  if (localMatch) return localMatch;
+  // PostgreSQL is authoritative whenever it is configured. Local seed data must
+  // never validate a public salon code that is absent from the database.
+  if (!isPostgresConfigured()) {
+    return resolveSalonIdByPublicCode(clean);
+  }
 
   const pgSalon = await findSalonByPublicCodeInPostgres(clean);
   if (!pgSalon) return null;
 
   const store = ensureStoreLoaded();
-  const existingByCode = Object.values(store.settingsBySalon).find((s) => s.publicCode === clean);
-  if (existingByCode) return existingByCode.salonId;
 
   const hydratedId = pgSalon.id;
   const tier: SalonPackageTier =
@@ -2561,9 +2562,14 @@ export async function saveFirstTimeClientProfileAsync(
       phoneE164: cleanPhone,
       preferredLang: validLang,
     });
-    if (pgRes.ok) {
-      authoritativeClientId = pgRes.clientId;
+    if (!pgRes.ok) {
+      return {
+        ok: false,
+        statusCode: 503,
+        error: 'Customer details could not be saved to the salon database. Please try again.',
+      };
     }
+    authoritativeClientId = pgRes.clientId;
   }
 
   const client = upsertClientProfile(salonId, {
@@ -5236,19 +5242,28 @@ export async function getCustomerExperienceConfigAsync(
   const store = ensureStoreLoaded();
   const settings = ensureSalonExists(salonId);
   const pgSnapshot = await fetchPublicSalonConfigSnapshotFromPostgres(salonId);
+  if (!pgSnapshot) {
+    throw new BookingLifecycleError(
+      503,
+      'Salon services and availability could not be verified in the database.'
+    );
+  }
+  if (pgSnapshot.publicCode && pgSnapshot.publicCode !== settings.publicCode) {
+    throw new BookingLifecycleError(
+      503,
+      'The salon booking identity does not match the database record.'
+    );
+  }
 
-  if (pgSnapshot) {
+  {
     if (pgSnapshot.operatingHours) {
       settings.operatingHours = mergeOperatingHours(settings.operatingHours, pgSnapshot.operatingHours);
       base.operatingHours = settings.operatingHours;
     }
-    if (pgSnapshot.stylists.length > 0) {
-      const activeNames = pgSnapshot.stylists.filter((s) => s.active).map((s) => s.name);
-      if (activeNames.length > 0) {
-        store.barbersBySalon[salonId] = activeNames;
-        base.barbers = activeNames;
-      }
-    }
+    const activeNames = pgSnapshot.stylists.filter((s) => s.active).map((s) => s.name);
+    // An empty PostgreSQL roster is authoritative too; do not resurrect local demo staff.
+    store.barbersBySalon[salonId] = activeNames;
+    base.barbers = activeNames;
     const mappedServices: SalonServiceRate[] = pgSnapshot.services
       .filter((s) => s.active)
       .map((s) => ({
@@ -5266,18 +5281,16 @@ export async function getCustomerExperienceConfigAsync(
       }));
     settings.enabledServices = mappedServices;
     base.services = mappedServices.length > 0 ? enrichServicesWithTranslations(mappedServices) : [];
-    if (pgSnapshot.deals.length > 0) {
-      base.activeDeals = pgSnapshot.deals.map((d) =>
-        enrichDealWithTranslations({
-          ...d,
-          serviceNames: base.services
-            .filter((sv) => d.serviceIds.includes(sv.id || sv.name))
-            .map((sv) => sv.name),
-          videoRetentionDaysAfterExpiry: 30,
-          dealPagePath: `/deal/${encodeURIComponent(base.publicCode)}/${encodeURIComponent(d.id)}`,
-        })
-      );
-    }
+    base.activeDeals = pgSnapshot.deals.map((d) =>
+      enrichDealWithTranslations({
+        ...d,
+        serviceNames: base.services
+          .filter((sv) => d.serviceIds.includes(sv.id || sv.name))
+          .map((sv) => sv.name),
+        videoRetentionDaysAfterExpiry: 30,
+        dealPagePath: `/deal/${encodeURIComponent(base.publicCode)}/${encodeURIComponent(d.id)}`,
+      })
+    );
   }
 
   if (clientToken) {
@@ -5831,15 +5844,13 @@ function evaluateAvailabilityFromSnapshot(input: {
     snapshot?.operatingHours
   );
 
-  const barbers =
-    snapshot && snapshot.stylists.length > 0
-      ? snapshot.stylists.filter((s) => s.active).map((s) => s.name)
-      : getSalonBarbers(input.salonId);
+  const barbers = snapshot
+    ? snapshot.stylists.filter((s) => s.active).map((s) => s.name)
+    : getSalonBarbers(input.salonId);
 
-  const configuredServices =
-    snapshot && snapshot.services.length > 0
-      ? snapshot.services.filter((s) => s.active)
-      : (settings.enabledServices || []).filter((s) => s.active !== false);
+  const configuredServices = snapshot
+    ? snapshot.services.filter((s) => s.active)
+    : (settings.enabledServices || []).filter((s) => s.active !== false);
 
   const requestedIds = Array.isArray(input.serviceIds) ? input.serviceIds : [];
   const selectedServices =
@@ -6096,6 +6107,12 @@ export async function getAvailableSlotsAndBarbers(input: {
       },
       actor
     );
+    if (!snapshot) {
+      throw new BookingLifecycleError(
+        503,
+        'Availability could not be verified in the salon database.'
+      );
+    }
   } else if (process.env.NODE_ENV === 'production') {
     throw new BookingLifecycleError(
       503,
