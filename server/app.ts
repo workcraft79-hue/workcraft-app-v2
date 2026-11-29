@@ -5,6 +5,7 @@ import { GoogleGenAI, Type } from '@google/genai';
 import QRCode from 'qrcode';
 import {
   BookingLifecycleError,
+  DatabaseUnavailableError,
   addChairLock,
   addStylistLeave,
   addWalkInQueueItem,
@@ -23,7 +24,6 @@ import {
   getDealVideoFileInfo,
   getMonthlyUsageSnapshot,
   getPublicDealPayload,
-  getRecentPublicQrRegistrationsAsync,
   getSalonConciergeState,
   handleCustomerWhatsAppAction,
   hydrateConciergeStoreFromKv,
@@ -1688,11 +1688,12 @@ export function createApiApp(port = 3000): express.Express {
       const config = await getCustomerExperienceConfigAsync(salonId, activeToken, lang);
       return res.json(config);
     } catch (err) {
-      if (err instanceof BookingLifecycleError) {
-        return res.status(err.statusCode).json({ error: err.message });
-      }
-      if (err instanceof PgContextError) {
-        return res.status(403).json({ error: err.message });
+      if (err instanceof DatabaseUnavailableError || err instanceof BookingLifecycleError) {
+        return res.status(err.statusCode).json({
+          ok: false,
+          code: err instanceof DatabaseUnavailableError ? err.code : 'DB_UNAVAILABLE',
+          error: err.message,
+        });
       }
       console.error('Customer experience config error:', err);
       return res.status(500).json({ error: 'Failed to load salon experience.' });
@@ -1736,11 +1737,12 @@ export function createApiApp(port = 3000): express.Express {
         whatsappLinkAutoSent: saved.whatsappLinkAutoSent,
       });
     } catch (err) {
-      if (err instanceof BookingLifecycleError) {
-        return res.status(err.statusCode).json({ ok: false, error: err.message });
-      }
-      if (err instanceof PgContextError) {
-        return res.status(403).json({ ok: false, error: err.message });
+      if (err instanceof DatabaseUnavailableError || err instanceof BookingLifecycleError) {
+        return res.status(err.statusCode).json({
+          ok: false,
+          code: err instanceof DatabaseUnavailableError ? err.code : 'DB_UNAVAILABLE',
+          error: err.message,
+        });
       }
       console.error('Save first-time client profile error:', err);
       return res.status(500).json({ ok: false, error: 'Could not save client details.' });
@@ -1786,6 +1788,13 @@ export function createApiApp(port = 3000): express.Express {
       });
       return res.json(outcome);
     } catch (err) {
+      if (err instanceof DatabaseUnavailableError || err instanceof BookingLifecycleError) {
+        return res.status(err.statusCode).json({
+          ok: false,
+          code: err instanceof DatabaseUnavailableError ? err.code : 'DB_UNAVAILABLE',
+          error: err.message,
+        });
+      }
       console.error('Customer message handler error:', err);
       return res.status(500).json({ error: 'Failed to handle customer message.' });
     }
@@ -1835,6 +1844,9 @@ export function createApiApp(port = 3000): express.Express {
       if (err instanceof PgContextError) {
         return res.status(403).json({ error: err.message });
       }
+      if (err instanceof DatabaseUnavailableError) {
+        return res.status(err.statusCode).json({ ok: false, code: err.code, error: err.message });
+      }
       if (err instanceof BookingLifecycleError) {
         return res.status(err.statusCode).json({ error: err.message });
       }
@@ -1874,6 +1886,13 @@ export function createApiApp(port = 3000): express.Express {
       }
       return res.status(result.statusCode).json(result.payload);
     } catch (err) {
+      if (err instanceof DatabaseUnavailableError || err instanceof BookingLifecycleError) {
+        return res.status(err.statusCode).json({
+          ok: false,
+          code: err instanceof DatabaseUnavailableError ? err.code : 'DB_UNAVAILABLE',
+          error: err.message,
+        });
+      }
       console.error('Customer Flow booking error:', err);
       return res.status(500).json({ ok: false, error: 'Failed to submit booking.' });
     }
@@ -1896,6 +1915,13 @@ export function createApiApp(port = 3000): express.Express {
       }
       return res.json(payload);
     } catch (err) {
+      if (err instanceof DatabaseUnavailableError || err instanceof BookingLifecycleError) {
+        return res.status(err.statusCode).json({
+          ok: false,
+          code: err instanceof DatabaseUnavailableError ? err.code : 'DB_UNAVAILABLE',
+          error: err.message,
+        });
+      }
       console.error('Public deal load error:', err);
       return res.status(500).json({ error: 'Failed to load deal details.' });
     }
@@ -2164,33 +2190,6 @@ export function createApiApp(port = 3000): express.Express {
       return res.status(200).json({ ok: false });
     }
   });
-
-  // Recent public QR registrations for the authenticated salon tenant.
-  app.get(
-    '/api/salons/:salonId/qr-registrations',
-    requireAuth,
-    requireSalonTenantAccess(true),
-    async (req: AuthenticatedRequest, res) => {
-      try {
-        const { salonId } = req.params;
-        const actor = derivePgActorFromAuthUser(req.authUser!, { targetSalonId: salonId });
-        const registrations = await getRecentPublicQrRegistrationsAsync(salonId, actor);
-        return res.json({ ok: true, registrations });
-      } catch (err) {
-        if (err instanceof PgContextError) {
-          return res.status(403).json({ ok: false, error: err.message });
-        }
-        if (err instanceof BookingLifecycleError) {
-          return res.status(err.statusCode).json({ ok: false, error: err.message });
-        }
-        console.error('Recent public QR registrations error:', err);
-        return res.status(503).json({
-          ok: false,
-          error: 'Recent customer registrations could not be loaded from the salon database.',
-        });
-      }
-    }
-  );
 
   // Salon Owner Monthly Usage Meter, Stylist Leaves & Booking Status Mutations
   app.get(
