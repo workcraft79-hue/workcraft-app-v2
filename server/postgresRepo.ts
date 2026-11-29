@@ -134,11 +134,44 @@ export function setPgPoolOverrideForTests(pool: Pool | null): void {
   global._workcraftPgTestPoolOverride = pool;
 }
 
+let hasLoggedWorkcraftDbTarget = false;
+
+function logWorkcraftDbTarget(connectionString: string): void {
+  if (hasLoggedWorkcraftDbTarget) return;
+  hasLoggedWorkcraftDbTarget = true;
+
+  const runtime = {
+    vercelEnv: process.env.VERCEL_ENV || 'unknown',
+    nodeEnv: process.env.NODE_ENV || 'unknown',
+  };
+  if (!connectionString) {
+    console.info('[WORKCRAFT_DB_TARGET]', { configured: false, ...runtime });
+    return;
+  }
+
+  try {
+    const parsed = new URL(connectionString);
+    console.info('[WORKCRAFT_DB_TARGET]', {
+      configured: true,
+      host: parsed.hostname || 'unknown',
+      database: decodeURIComponent(parsed.pathname.replace(/^\\/+/, '')) || 'unknown',
+      ...runtime,
+    });
+  } catch {
+    console.info('[WORKCRAFT_DB_TARGET]', {
+      configured: true,
+      parseable: false,
+      ...runtime,
+    });
+  }
+}
+
 function getPgPool(): Pool | null {
   if (!isProductionEnv() && global._workcraftPgTestPoolOverride) {
     return global._workcraftPgTestPoolOverride;
   }
   const connectionString = getDatabaseUrl();
+  logWorkcraftDbTarget(connectionString);
   if (!connectionString) return null;
   if (!global._workcraftPgPool || global._workcraftPgPoolUrl !== connectionString) {
     global._workcraftPgPool = new Pool({
