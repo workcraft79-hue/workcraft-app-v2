@@ -32,7 +32,7 @@ import type {
   SalonDeal,
 } from '../types/concierge';
 import { LOGO_URL } from '../data/portalData';
-import { PhoneE164Input, deriveDefaultDialCode } from './PhoneE164Input';
+import { PhoneE164Input, deriveDefaultDialCode } from './phoneE164input';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
