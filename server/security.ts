@@ -658,6 +658,13 @@ export function normalizePhoneToE164(
   const rawInput = typeof value === 'string' ? value.trim() : '';
   const rawDialHint = typeof countryCodeHint === 'string' ? countryCodeHint.trim() : '';
 
+  if (rawInput && !/^\\+?[0-9\\s\\-().]+$/.test(rawInput)) {
+    return {
+      ok: false,
+      error: 'Please enter a valid international phone number using digits and a country code.',
+    };
+  }
+
   if (!rawInput && !rawDialHint) {
     return {
       ok: false,
