@@ -5249,23 +5249,23 @@ export async function getCustomerExperienceConfigAsync(
         base.barbers = activeNames;
       }
     }
-    if (pgSnapshot.services.length > 0) {
-      const mappedServices: SalonServiceRate[] = pgSnapshot.services.map((s) => ({
+    const mappedServices: SalonServiceRate[] = pgSnapshot.services
+      .filter((s) => s.active)
+      .map((s) => ({
         id: s.id,
         name: s.name,
         price: s.price,
         durationMins: s.durationMins,
         bufferAfterMins: s.bufferAfterMins,
-        active: s.active,
+        active: true,
         eligibleStylists: s.eligibleStylists.length > 0 ? s.eligibleStylists : undefined,
         translations:
           s.translations && Object.keys(s.translations).length > 0
             ? (s.translations as Partial<Record<ClientPreferredLang, string>>)
             : undefined,
       }));
-      settings.enabledServices = mappedServices;
-      base.services = enrichServicesWithTranslations(mappedServices);
-    }
+    settings.enabledServices = mappedServices;
+    base.services = mappedServices.length > 0 ? enrichServicesWithTranslations(mappedServices) : [];
     if (pgSnapshot.deals.length > 0) {
       base.activeDeals = pgSnapshot.deals.map((d) =>
         enrichDealWithTranslations({
@@ -6276,38 +6276,72 @@ export async function createCustomerFlowBooking(
     };
   }
 
-  let configuredServices = (settings.enabledServices || []).filter((s) => s.active !== false);
-  const requestedIds = Array.isArray(input.serviceIds) ? input.serviceIds : [];
-  let selectedServices = configuredServices.filter(
-    (s) => (s.id && requestedIds.includes(s.id)) || requestedIds.includes(s.name)
-  );
-  if (selectedServices.length === 0 && isPostgresConfigured()) {
+  const requestedIds = Array.isArray(input.serviceIds)
+    ? input.serviceIds.map((id) => String(id).trim()).filter(Boolean)
+    : [];
+
+  let configuredServices: SalonServiceRate[] = [];
+  if (isPostgresConfigured()) {
     const pgCfg = await fetchPublicSalonConfigSnapshotFromPostgres(salonId);
-    if (pgCfg && pgCfg.services.length > 0) {
-      configuredServices = pgCfg.services
-        .filter((s) => s.active)
-        .map((s) => ({
-          id: s.id,
-          name: s.name,
-          price: s.price,
-          durationMins: s.durationMins,
-          bufferAfterMins: s.bufferAfterMins,
-          active: s.active,
-          eligibleStylists: s.eligibleStylists.length > 0 ? s.eligibleStylists : undefined,
-        }));
-      settings.enabledServices = configuredServices;
-      selectedServices = configuredServices.filter(
-        (s) => (s.id && requestedIds.includes(s.id)) || requestedIds.includes(s.name)
-      );
+    if (!pgCfg) {
+      return {
+        statusCode: 503,
+        payload: {
+          ok: false,
+          code: 'DB_UNAVAILABLE',
+          error: 'Salon service catalogue could not be verified in database. Please try again shortly.',
+        },
+      };
+    }
+    configuredServices = pgCfg.services
+      .filter((s) => s.active)
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        price: s.price,
+        durationMins: s.durationMins,
+        bufferAfterMins: s.bufferAfterMins,
+        active: true,
+        eligibleStylists: s.eligibleStylists.length > 0 ? s.eligibleStylists : undefined,
+        translations:
+          s.translations && Object.keys(s.translations).length > 0
+            ? (s.translations as Partial<Record<ClientPreferredLang, string>>)
+            : undefined,
+      }));
+    settings.enabledServices = configuredServices;
+  } else {
+    configuredServices = (settings.enabledServices || []).filter((s) => s.active !== false);
+  }
+
+  const seenServiceKeys = new Set<string>();
+  const selectedServices: SalonServiceRate[] = [];
+  const invalidRequestedIds: string[] = [];
+
+  for (const reqId of requestedIds) {
+    const matched = configuredServices.find(
+      (s) => (s.id && s.id === reqId) || s.name === reqId
+    );
+    if (!matched) {
+      invalidRequestedIds.push(reqId);
+      continue;
+    }
+    const dedupeKey = matched.id || matched.name;
+    if (!seenServiceKeys.has(dedupeKey)) {
+      seenServiceKeys.add(dedupeKey);
+      selectedServices.push(matched);
     }
   }
-  if (selectedServices.length === 0) {
+
+  if (requestedIds.length === 0 || selectedServices.length === 0 || invalidRequestedIds.length > 0) {
     return {
       statusCode: 400,
       payload: {
         ok: false,
         code: 'VALIDATION_ERROR',
-        error: 'Please select at least one active salon service.',
+        error:
+          invalidRequestedIds.length > 0
+            ? 'Selected services are not currently active for this salon. Please refresh and try again.'
+            : 'Please select at least one active salon service.',
       },
     };
   }
