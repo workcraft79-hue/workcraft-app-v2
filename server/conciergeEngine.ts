@@ -53,6 +53,8 @@ import {
   completeAppointmentAndRecordVisitInPostgres,
   createPublicFlowSalonActor,
   fetchAvailabilitySnapshotFromPostgres,
+  fetchPublicClientByIdFromPostgres,
+  fetchPublicSalonConfigSnapshotFromPostgres,
   findSalonByPublicCodeInPostgres,
   getBookingByAccessTokenFromPostgres,
   isPostgresConfigured,
@@ -61,7 +63,9 @@ import {
   recordBookingInPostgres,
   rescheduleBookingByAccessTokenInPostgres,
   rescheduleBookingByOwnerInPostgres,
+  syncSalonServicesInPostgres,
   updateBookingStatusInPostgres,
+  upsertPublicClientProfileInPostgres,
   validatePgActorContext,
 } from './postgresRepo.js';
 
@@ -75,10 +79,11 @@ export class BookingLifecycleError extends Error {
   }
 }
 import {
+  canonicalPhoneKey,
   clampInteger,
   getSalonsAssignedToAgent,
   maskPhoneNumber,
-  normalizePhoneE164,
+  normalizePhoneToE164,
   sanitizeBirthDate,
   sanitizeHttpUrl,
   sanitizeMultilineTemplate,
@@ -1172,23 +1177,15 @@ export async function resolveSalonIdByPublicCodeAsync(publicCode: string): Promi
   if (!clean || !clean.startsWith('wc_')) {
     return null;
   }
-  // PostgreSQL is authoritative whenever it is configured. Do not let a
-  // stale in-memory/demo salon code resolve to a tenant that does not exist
-  // in the active database; that mismatch makes public profile saves fail
-  // later with a misleading "salon unavailable" database error.
-  if (!isPostgresConfigured()) {
-    return resolveSalonIdByPublicCode(clean);
-  }
+  const localMatch = resolveSalonIdByPublicCode(clean);
+  if (localMatch) return localMatch;
 
   const pgSalon = await findSalonByPublicCodeInPostgres(clean);
   if (!pgSalon) return null;
 
   const store = ensureStoreLoaded();
   const existingByCode = Object.values(store.settingsBySalon).find((s) => s.publicCode === clean);
-  if (existingByCode && existingByCode.salonId !== pgSalon.id) {
-    delete store.settingsBySalon[existingByCode.salonId];
-  }
-  if (store.settingsBySalon[pgSalon.id]?.publicCode === clean) return pgSalon.id;
+  if (existingByCode) return existingByCode.salonId;
 
   const hydratedId = pgSalon.id;
   const tier: SalonPackageTier =
@@ -1394,6 +1391,7 @@ async function syncSalonSettingsToPostgres(
       address: settings.address,
       googleMapsUrl: settings.googleMapsUrl,
       googleReviewUrl: settings.googleReviewUrl,
+      operatingHours: settings.operatingHours ? { ...settings.operatingHours } : undefined,
     },
     actor
   );
@@ -2087,6 +2085,13 @@ export async function updateRetentionSettings(
   }
   store.settingsBySalon[salonId] = updated;
   await syncSalonSettingsToPostgres(updated, actor);
+  if (cleanServices && cleanServices.length > 0) {
+    await syncSalonServicesInPostgres(
+      salonId,
+      enrichServicesWithTranslations(updated.enabledServices || []),
+      actor
+    );
+  }
   persistStore(salonId);
   return getSalonConciergeState(salonId);
 }
@@ -2271,30 +2276,40 @@ export function upsertClientProfile(
     birthDate?: string;
     preferredLanguage?: ClientPreferredLang | null;
     marketingOptIn?: boolean;
+    forcedClientId?: string;
   }
 ): ConciergeClientProfile {
   const store = ensureStoreLoaded();
   ensureSalonExists(salonId);
-  const cleanPhone = normalizePhoneE164(input.phone) || sanitizePhone(input.phone);
-  const normPhone = cleanPhone.replace(/\D/g, '');
+  const e164Res = normalizePhoneToE164(input.phone);
+  const cleanPhone = e164Res.ok ? e164Res.e164 : sanitizePhone(input.phone);
+  const phoneKey = canonicalPhoneKey(cleanPhone);
   const cleanName = sanitizePlainText(input.name, 80);
   const cleanBirthDate = input.birthDate !== undefined ? sanitizeBirthDate(input.birthDate) : undefined;
   const validLang =
     input.preferredLanguage === 'en' ||
     input.preferredLanguage === 'roman_ur' ||
     input.preferredLanguage === 'ur' ||
-    input.preferredLanguage === 'ar'
+    input.preferredLanguage === 'ar' ||
+    input.preferredLanguage === 'it' ||
+    input.preferredLanguage === 'ru' ||
+    input.preferredLanguage === 'fr' ||
+    input.preferredLanguage === 'de' ||
+    input.preferredLanguage === 'es'
       ? input.preferredLanguage
       : input.preferredLanguage === null
       ? null
       : undefined;
 
   let existing = store.clients.find(
-    (c) => c.salonId === salonId && c.phone.replace(/\D/g, '') === normPhone
+    (c) =>
+      c.salonId === salonId &&
+      ((input.forcedClientId && c.id === input.forcedClientId) ||
+        canonicalPhoneKey(c.phone) === phoneKey)
   );
   if (!existing) {
     existing = {
-      id: `cli-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: input.forcedClientId || `cli-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       salonId,
       name: cleanName || 'Salon Client',
       phone: cleanPhone,
@@ -2313,6 +2328,7 @@ export function upsertClientProfile(
     };
     store.clients.unshift(existing);
   } else {
+    if (e164Res.ok) existing.phone = e164Res.e164;
     if (cleanName) existing.name = cleanName;
     if (cleanBirthDate !== undefined) existing.birthDate = cleanBirthDate;
     if (validLang !== undefined) {
@@ -2430,10 +2446,9 @@ export function saveFirstTimeClientProfile(
   input: {
     name: string;
     phone: string;
+    countryCode?: string;
     preferredLanguage?: ClientPreferredLang;
     marketingOptIn?: boolean;
-    persistedClientId?: string;
-    resolvedSalonId?: string;
   }
 ): {
   ok: true;
@@ -2443,22 +2458,22 @@ export function saveFirstTimeClientProfile(
   personalReturningShareUrl: string;
   availableLanguages: CustomerLanguageChoice[];
   returningClient: ReturningClientSnapshot;
+  whatsappLinkAutoSent?: boolean;
 } | { ok: false; statusCode: number; error: string } {
-  // Public API routes resolve tenant IDs against PostgreSQL first and
-  // pass that verified ID here. Keep the local lookup only for legacy callers.
-  const salonId = input.resolvedSalonId || resolveSalonIdByPublicCode(publicCode);
+  const salonId = resolveSalonIdByPublicCode(publicCode);
   if (!salonId) {
     return { ok: false, statusCode: 404, error: 'Salon booking link not found.' };
   }
   const settings = ensureSalonExists(salonId);
   const cleanName = sanitizePlainText(input.name, 80);
-  const cleanPhone = normalizePhoneE164(input.phone);
   if (!cleanName || cleanName.length < 2) {
     return { ok: false, statusCode: 400, error: 'Please enter your complete full name.' };
   }
-  if (!cleanPhone) {
-    return { ok: false, statusCode: 400, error: 'Enter a valid international mobile number including country code, for example +92 300 1234567.' };
+  const normalizedPhone = normalizePhoneToE164(input.phone, input.countryCode);
+  if (!normalizedPhone.ok) {
+    return { ok: false, statusCode: 400, error: normalizedPhone.error };
   }
+  const cleanPhone = normalizedPhone.e164;
   const validLang: ClientPreferredLang = sanitizeClientLang(input.preferredLanguage, 'en');
 
   const client = upsertClientProfile(salonId, {
@@ -2467,17 +2482,6 @@ export function saveFirstTimeClientProfile(
     preferredLanguage: validLang,
     marketingOptIn: Boolean(input.marketingOptIn),
   });
-  if (input.persistedClientId && client.id !== input.persistedClientId) {
-    const previousClientId = client.id;
-    client.id = input.persistedClientId;
-    const store = ensureStoreLoaded();
-    for (const appointment of store.appointments) {
-      if (appointment.salonId === salonId && appointment.clientId === previousClientId) {
-        appointment.clientId = input.persistedClientId;
-      }
-    }
-    persistStore(salonId);
-  }
 
   const cookieToken = signCustomerRecognizeToken({
     salonId,
@@ -2504,6 +2508,133 @@ export function saveFirstTimeClientProfile(
       lastBarberName: client.lastBarberName || null,
       marketingOptIn: Boolean(client.marketingOptIn),
     },
+    whatsappLinkAutoSent: false,
+  };
+}
+
+export async function saveFirstTimeClientProfileAsync(
+  publicCode: string,
+  input: {
+    name: string;
+    phone: string;
+    countryCode?: string;
+    preferredLanguage?: ClientPreferredLang;
+    marketingOptIn?: boolean;
+  }
+): Promise<
+  | {
+      ok: true;
+      salonId: string;
+      publicCode: string;
+      cookieToken: string;
+      personalReturningShareUrl: string;
+      availableLanguages: CustomerLanguageChoice[];
+      returningClient: ReturningClientSnapshot;
+      whatsappLinkAutoSent: boolean;
+    }
+  | { ok: false; statusCode: number; error: string }
+> {
+  const salonId = await resolveSalonIdByPublicCodeAsync(publicCode);
+  if (!salonId) {
+    return { ok: false, statusCode: 404, error: 'Salon booking link not found.' };
+  }
+  const settings = ensureSalonExists(salonId);
+  const cleanName = sanitizePlainText(input.name, 80);
+  if (!cleanName || cleanName.length < 2) {
+    return { ok: false, statusCode: 400, error: 'Please enter your complete full name.' };
+  }
+  const normalizedPhone = normalizePhoneToE164(input.phone, input.countryCode);
+  if (!normalizedPhone.ok) {
+    return { ok: false, statusCode: 400, error: normalizedPhone.error };
+  }
+  const cleanPhone = normalizedPhone.e164;
+  const validLang: ClientPreferredLang = sanitizeClientLang(input.preferredLanguage, 'en');
+
+  const candidateId = `cli-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  let authoritativeClientId: string | undefined;
+
+  if (isPostgresConfigured()) {
+    const pgRes = await upsertPublicClientProfileInPostgres({
+      salonId,
+      generatedId: candidateId,
+      name: cleanName,
+      phoneE164: cleanPhone,
+      preferredLang: validLang,
+    });
+    if (pgRes.ok) {
+      authoritativeClientId = pgRes.clientId;
+    }
+  }
+
+  const client = upsertClientProfile(salonId, {
+    name: cleanName,
+    phone: cleanPhone,
+    preferredLanguage: validLang,
+    marketingOptIn: Boolean(input.marketingOptIn),
+    forcedClientId: authoritativeClientId || candidateId,
+  });
+
+  const cookieToken = signCustomerRecognizeToken({
+    salonId,
+    publicCode: settings.publicCode,
+    clientId: client.id,
+  });
+
+  const personalReturningShareUrl = `/s/${encodeURIComponent(settings.publicCode)}?c=${encodeURIComponent(cookieToken)}`;
+  const availableLanguages = getConfiguredLanguageChoices(settings, client.phone);
+
+  // Optional automated dispatch ONLY when official Meta WhatsApp Cloud API add-on & credentials are configured
+  let whatsappLinkAutoSent = false;
+  const metaToken = (process.env.META_WA_ACCESS_TOKEN || '').trim();
+  const metaPhoneNumberId = (settings.metaPhoneNumberId || '').trim();
+  if (settings.whatsappAddonEnabled && metaToken && metaPhoneNumberId) {
+    try {
+      const publicOrigin = (process.env.PUBLIC_APP_URL || '').replace(/\/+$/, '');
+      const linkToSend = publicOrigin
+        ? `${publicOrigin}${personalReturningShareUrl}`
+        : personalReturningShareUrl;
+      const waResp = await fetch(
+        `https://graph.facebook.com/v19.0/${encodeURIComponent(metaPhoneNumberId)}/messages`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${metaToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            messaging_product: 'whatsapp',
+            to: cleanPhone.replace(/^\+/, ''),
+            type: 'text',
+            text: {
+              body: `${settings.salonName}: Save your personal 2-tap booking link (no app install required): ${linkToSend}`,
+            },
+          }),
+        }
+      );
+      whatsappLinkAutoSent = waResp.ok;
+    } catch {
+      whatsappLinkAutoSent = false;
+    }
+  }
+
+  return {
+    ok: true,
+    salonId,
+    publicCode: settings.publicCode,
+    cookieToken,
+    personalReturningShareUrl,
+    availableLanguages,
+    returningClient: {
+      clientId: client.id,
+      clientName: client.name,
+      maskedPhone: maskPhoneNumber(client.phone),
+      preferredLanguage: (client.preferredLanguage || validLang) as ClientPreferredLang,
+      totalVisits: Number(client.totalVisits || 0),
+      lastServiceIds: Array.isArray(client.lastServiceIds) ? client.lastServiceIds : [],
+      lastBarberName: client.lastBarberName || null,
+      marketingOptIn: Boolean(client.marketingOptIn),
+    },
+    whatsappLinkAutoSent,
   };
 }
 
@@ -2528,17 +2659,9 @@ function assertOwnerOrFounderConciergeActor(
   return normalized;
 }
 
-function generateBookingManagementToken(publicCode: string, idempotencyKey?: string): string {
+function generateBookingManagementToken(publicCode: string): string {
   const encodedCode = Buffer.from(publicCode, 'utf8').toString('base64url');
-  const signingSecret = (process.env.JWT_SECRET || '').trim();
-  const secretPart =
-    idempotencyKey && signingSecret
-      ? crypto
-          .createHmac('sha256', signingSecret)
-          .update(`booking-management:${publicCode}:${idempotencyKey}`)
-          .digest('base64url')
-      : crypto.randomBytes(24).toString('base64url');
-  return `wcbt_${encodedCode}.${secretPart}`;
+  return `wcbt_${encodedCode}.${crypto.randomBytes(24).toString('base64url')}`;
 }
 
 function getWideUtcDayWindow(dateStr: string): { windowStartIso: string; windowEndIso: string } {
@@ -3138,10 +3261,11 @@ export function processWhatsAppWebhook(payload: {
   const raw = sanitizePlainText(payload.messageText, 500);
   const lower = raw.toLowerCase();
 
+  const cleanPhoneKey = canonicalPhoneKey(cleanPhone);
   let client = store.clients.find(
     (c) =>
       c.salonId === payload.salonId &&
-      c.phone.replace(/\s+/g, '') === cleanPhone.replace(/\s+/g, '')
+      canonicalPhoneKey(c.phone) === cleanPhoneKey
   );
 
   if (!client) {
@@ -4884,6 +5008,40 @@ export function getPublicDealPayload(
   };
 }
 
+function mergeOperatingHours(
+  baseHours: SalonOperatingHours | undefined,
+  overrideHours?: Record<string, unknown> | null
+): SalonOperatingHours {
+  const base: SalonOperatingHours = {
+    ...DEFAULT_SALON_OPERATING_HOURS,
+    ...(baseHours || {}),
+  };
+  if (!overrideHours || typeof overrideHours !== 'object') {
+    return base;
+  }
+  const pickStr = (key: keyof SalonOperatingHours, fallback: string) => {
+    const val = overrideHours[key];
+    return typeof val === 'string' && val.trim().length > 0 ? val.trim() : fallback;
+  };
+  const pickBool = (key: keyof SalonOperatingHours, fallback: boolean) => {
+    const val = overrideHours[key];
+    return typeof val === 'boolean' ? val : fallback;
+  };
+  return {
+    monThuOpen: pickStr('monThuOpen', base.monThuOpen),
+    monThuClose: pickStr('monThuClose', base.monThuClose),
+    monThuClosed: pickBool('monThuClosed', Boolean(base.monThuClosed)),
+    fridayOpen: pickStr('fridayOpen', base.fridayOpen),
+    fridayClose: pickStr('fridayClose', base.fridayClose),
+    fridayBreakStart: pickStr('fridayBreakStart', base.fridayBreakStart || ''),
+    fridayBreakEnd: pickStr('fridayBreakEnd', base.fridayBreakEnd || ''),
+    fridayClosed: pickBool('fridayClosed', Boolean(base.fridayClosed)),
+    satSunOpen: pickStr('satSunOpen', base.satSunOpen),
+    satSunClose: pickStr('satSunClose', base.satSunClose),
+    satSunClosed: pickBool('satSunClosed', Boolean(base.satSunClosed)),
+  };
+}
+
 function getScheduleForDate(
   hours: SalonOperatingHours,
   dateStr: string
@@ -4922,15 +5080,17 @@ function getScheduleForDate(
         closedReason: 'Salon is closed on Friday.',
       };
     }
-    const openMins = parseTimeSlotToMinutes(hours.fridayOpen);
-    const closeMins = parseTimeSlotToMinutes(hours.fridayClose);
+    const rawOpen = parseTimeSlotToMinutes(hours.fridayOpen || '');
+    const rawClose = parseTimeSlotToMinutes(hours.fridayClose || '');
+    const openMins = rawOpen >= 0 ? rawOpen : 660;
+    const closeMins = rawClose > 0 ? rawClose : 1380;
     const bStart = parseTimeSlotToMinutes(hours.fridayBreakStart || '');
     const bEnd = parseTimeSlotToMinutes(hours.fridayBreakEnd || '');
     return {
-      isOpen: openMins >= 0 && closeMins > openMins,
+      isOpen: closeMins > openMins,
       dayName,
-      openMins: openMins >= 0 ? openMins : 660,
-      closeMins: closeMins > 0 ? closeMins : 1380,
+      openMins,
+      closeMins,
       breakStartMins: bStart >= 0 ? bStart : undefined,
       breakEndMins: bEnd > bStart ? bEnd : undefined,
       fridayBreakText:
@@ -4950,13 +5110,15 @@ function getScheduleForDate(
         closedReason: `Salon is closed on ${dayName}.`,
       };
     }
-    const openMins = parseTimeSlotToMinutes(hours.satSunOpen);
-    const closeMins = parseTimeSlotToMinutes(hours.satSunClose);
+    const rawOpen = parseTimeSlotToMinutes(hours.satSunOpen || '');
+    const rawClose = parseTimeSlotToMinutes(hours.satSunClose || '');
+    const openMins = rawOpen >= 0 ? rawOpen : 630;
+    const closeMins = rawClose > 0 ? rawClose : 1380;
     return {
-      isOpen: openMins >= 0 && closeMins > openMins,
+      isOpen: closeMins > openMins,
       dayName,
-      openMins: openMins >= 0 ? openMins : 630,
-      closeMins: closeMins > 0 ? closeMins : 1380,
+      openMins,
+      closeMins,
     };
   }
 
@@ -4969,13 +5131,15 @@ function getScheduleForDate(
       closedReason: `Salon is closed on ${dayName}.`,
     };
   }
-  const openMins = parseTimeSlotToMinutes(hours.monThuOpen);
-  const closeMins = parseTimeSlotToMinutes(hours.monThuClose);
+  const rawOpen = parseTimeSlotToMinutes(hours.monThuOpen || '');
+  const rawClose = parseTimeSlotToMinutes(hours.monThuClose || '');
+  const openMins = rawOpen >= 0 ? rawOpen : 660;
+  const closeMins = rawClose > 0 ? rawClose : 1320;
   return {
-    isOpen: openMins >= 0 && closeMins > openMins,
+    isOpen: closeMins > openMins,
     dayName,
-    openMins: openMins >= 0 ? openMins : 660,
-    closeMins: closeMins > 0 ? closeMins : 1320,
+    openMins,
+    closeMins,
   };
 }
 
@@ -5047,7 +5211,7 @@ export function getCustomerExperienceConfig(
     address,
     googleMapsUrl,
     googleReviewUrl: settings.googleReviewUrl,
-    operatingHours: settings.operatingHours || { ...DEFAULT_SALON_OPERATING_HOURS },
+    operatingHours: mergeOperatingHours(settings.operatingHours),
     availableLanguages,
     defaultLanguage,
     services: enrichServicesWithTranslations(activeServices),
@@ -5057,6 +5221,98 @@ export function getCustomerExperienceConfig(
     todayDate: getSalonLocalDateParts(settings.timezoneOffsetHours).dateStr,
     usageStatus: usage.status,
   };
+}
+
+export async function getCustomerExperienceConfigAsync(
+  salonId: string,
+  clientToken?: string,
+  requestedLang?: ClientPreferredLang
+): Promise<CustomerExperienceConfig> {
+  const base = getCustomerExperienceConfig(salonId, clientToken, requestedLang);
+  if (!isPostgresConfigured()) {
+    return base;
+  }
+
+  const store = ensureStoreLoaded();
+  const settings = ensureSalonExists(salonId);
+  const pgSnapshot = await fetchPublicSalonConfigSnapshotFromPostgres(salonId);
+
+  if (pgSnapshot) {
+    if (pgSnapshot.operatingHours) {
+      settings.operatingHours = mergeOperatingHours(settings.operatingHours, pgSnapshot.operatingHours);
+      base.operatingHours = settings.operatingHours;
+    }
+    if (pgSnapshot.stylists.length > 0) {
+      const activeNames = pgSnapshot.stylists.filter((s) => s.active).map((s) => s.name);
+      if (activeNames.length > 0) {
+        store.barbersBySalon[salonId] = activeNames;
+        base.barbers = activeNames;
+      }
+    }
+    if (pgSnapshot.services.length > 0) {
+      const mappedServices: SalonServiceRate[] = pgSnapshot.services.map((s) => ({
+        id: s.id,
+        name: s.name,
+        price: s.price,
+        durationMins: s.durationMins,
+        bufferAfterMins: s.bufferAfterMins,
+        active: s.active,
+        eligibleStylists: s.eligibleStylists.length > 0 ? s.eligibleStylists : undefined,
+        translations:
+          s.translations && Object.keys(s.translations).length > 0
+            ? (s.translations as Partial<Record<ClientPreferredLang, string>>)
+            : undefined,
+      }));
+      settings.enabledServices = mappedServices;
+      base.services = enrichServicesWithTranslations(mappedServices);
+    }
+    if (pgSnapshot.deals.length > 0) {
+      base.activeDeals = pgSnapshot.deals.map((d) =>
+        enrichDealWithTranslations({
+          ...d,
+          serviceNames: base.services
+            .filter((sv) => d.serviceIds.includes(sv.id || sv.name))
+            .map((sv) => sv.name),
+          videoRetentionDaysAfterExpiry: 30,
+          dealPagePath: `/deal/${encodeURIComponent(base.publicCode)}/${encodeURIComponent(d.id)}`,
+        })
+      );
+    }
+  }
+
+  if (clientToken) {
+    const claims = verifyCustomerRecognizeToken(clientToken, salonId);
+    if (claims?.clientId) {
+      const pgClient = await fetchPublicClientByIdFromPostgres(salonId, claims.clientId);
+      if (pgClient) {
+        const synced = upsertClientProfile(salonId, {
+          forcedClientId: pgClient.id,
+          name: pgClient.name,
+          phone: pgClient.phone,
+          preferredLanguage: (pgClient.preferredLanguage || 'en') as ClientPreferredLang,
+        });
+        synced.totalVisits = Math.max(synced.totalVisits || 0, pgClient.totalVisits || 0);
+        base.returningClient = {
+          clientId: synced.id,
+          clientName: synced.name,
+          maskedPhone: maskPhoneNumber(synced.phone),
+          preferredLanguage: (synced.preferredLanguage || 'en') as ClientPreferredLang,
+          totalVisits: synced.totalVisits,
+          lastServiceIds: Array.isArray(synced.lastServiceIds) ? synced.lastServiceIds : [],
+          lastBarberName: synced.lastBarberName || null,
+          marketingOptIn: Boolean(synced.marketingOptIn),
+        };
+        if (
+          !requestedLang &&
+          base.availableLanguages.some((l) => l.lang === base.returningClient?.preferredLanguage)
+        ) {
+          base.defaultLanguage = base.returningClient.preferredLanguage;
+        }
+      }
+    }
+  }
+
+  return base;
 }
 
 function buildCustomerWelcomeMenu(
@@ -5194,8 +5450,9 @@ export function handleCustomerWhatsAppAction(input: {
   const raw = sanitizePlainText(input.messageText || '', 300);
   const lower = raw.toLowerCase();
 
+  const cleanPhoneKey = canonicalPhoneKey(cleanPhone);
   let client = store.clients.find(
-    (c) => c.salonId === input.salonId && c.phone.replace(/\s+/g, '') === cleanPhone.replace(/\s+/g, '')
+    (c) => c.salonId === input.salonId && canonicalPhoneKey(c.phone) === cleanPhoneKey
   );
   if (!isDemo && !client) {
     client = upsertClientProfile(input.salonId, {
@@ -5569,10 +5826,10 @@ function evaluateAvailabilityFromSnapshot(input: {
   const tz = snapshot && Number.isFinite(snapshot.timezoneOffsetHours)
     ? snapshot.timezoneOffsetHours
     : settings.timezoneOffsetHours;
-  const hours: SalonOperatingHours =
-    snapshot?.operatingHours && Object.keys(snapshot.operatingHours).length > 0
-      ? ({ ...DEFAULT_SALON_OPERATING_HOURS, ...snapshot.operatingHours } as SalonOperatingHours)
-      : settings.operatingHours || { ...DEFAULT_SALON_OPERATING_HOURS };
+  const hours: SalonOperatingHours = mergeOperatingHours(
+    settings.operatingHours,
+    snapshot?.operatingHours
+  );
 
   const barbers =
     snapshot && snapshot.stylists.length > 0
@@ -5887,10 +6144,10 @@ function buildIcsCalendarContent(params: {
   ].join('\r\n');
 }
 
-function findRawAccessTokenForBooking(bookingId: string, salonId: string, expiresAtMs: number, idempotencyKey?: string): string {
+function findRawAccessTokenForBooking(bookingId: string, salonId: string, expiresAtMs: number): string {
   const store = ensureStoreLoaded();
   const settings = ensureSalonExists(salonId);
-  const rawAccessToken = generateBookingManagementToken(settings.publicCode, idempotencyKey);
+  const rawAccessToken = generateBookingManagementToken(settings.publicCode);
   const tokenHash = crypto.createHash('sha256').update(rawAccessToken).digest('hex');
   store.bookingAccessTokens[tokenHash] = {
     bookingId,
@@ -5929,8 +6186,7 @@ export async function createCustomerFlowBooking(
       const rawToken = findRawAccessTokenForBooking(
         existingAppt.id,
         salonId,
-        (existingAppt.scheduledEndMs || Date.now()) + 7 * 86400000,
-        existingAppt.idempotencyKey
+        (existingAppt.scheduledEndMs || Date.now()) + 7 * 86400000
       );
       const recognizeToken = signCustomerRecognizeToken({
         salonId,
@@ -5960,11 +6216,7 @@ export async function createCustomerFlowBooking(
 
   // Monthly booking quota guard (750 / 1,500 / 3,000 / >3,000 Custom + grace)
   const usage = getMonthlyUsageSnapshot(salonId);
-  if (
-    !isDemo &&
-    usage.billableBookings >= usage.monthlyLimit + usage.graceLimit &&
-    !(cleanIdempotencyKey && isPostgresConfigured())
-  ) {
+  if (!isDemo && usage.billableBookings >= usage.monthlyLimit + usage.graceLimit) {
     return {
       statusCode: 402,
       payload: {
@@ -5976,27 +6228,79 @@ export async function createCustomerFlowBooking(
     };
   }
 
-  const verifiedClient = input.verifiedClientId
+  let verifiedClient = input.verifiedClientId
     ? store.clients.find((c) => c.salonId === salonId && c.id === input.verifiedClientId)
     : undefined;
+  if (!verifiedClient && input.verifiedClientId && isPostgresConfigured()) {
+    const pgClient = await fetchPublicClientByIdFromPostgres(salonId, input.verifiedClientId);
+    if (pgClient) {
+      verifiedClient = upsertClientProfile(salonId, {
+        forcedClientId: pgClient.id,
+        name: pgClient.name,
+        phone: pgClient.phone,
+        preferredLanguage: (pgClient.preferredLanguage || 'en') as ClientPreferredLang,
+      });
+    }
+  }
 
-  const cleanPhone = input.clientPhone?.trim()
-    ? normalizePhoneE164(input.clientPhone)
-    : verifiedClient
-      ? normalizePhoneE164(verifiedClient.phone)
-      : '';
-  if (!cleanPhone) {
+  let cleanPhone = '';
+  if (input.clientPhone && input.clientPhone.trim()) {
+    const e164Res = normalizePhoneToE164(input.clientPhone, input.countryCode);
+    if (!e164Res.ok) {
+      if (isDemo) {
+        cleanPhone = sanitizePhone(input.clientPhone) || '+923001234567';
+      } else {
+        return {
+          statusCode: 400,
+          payload: { ok: false, code: 'VALIDATION_ERROR', error: e164Res.error },
+        };
+      }
+    } else {
+      cleanPhone = e164Res.e164;
+    }
+  } else if (verifiedClient) {
+    const verifiedE164 = normalizePhoneToE164(verifiedClient.phone);
+    cleanPhone = verifiedE164.ok ? verifiedE164.e164 : sanitizePhone(verifiedClient.phone);
+  } else if (isDemo) {
+    cleanPhone = '+923001234567';
+  }
+
+  if (!cleanPhone || cleanPhone.replace(/\D/g, '').length < 7) {
     return {
       statusCode: 400,
-      payload: { ok: false, code: 'VALIDATION_ERROR', error: 'Enter a valid international mobile number including country code, for example +92 300 1234567.' },
+      payload: {
+        ok: false,
+        code: 'VALIDATION_ERROR',
+        error: 'Valid international WhatsApp number with country code is required.',
+      },
     };
   }
 
-  const configuredServices = (settings.enabledServices || []).filter((s) => s.active !== false);
+  let configuredServices = (settings.enabledServices || []).filter((s) => s.active !== false);
   const requestedIds = Array.isArray(input.serviceIds) ? input.serviceIds : [];
-  const selectedServices = configuredServices.filter(
+  let selectedServices = configuredServices.filter(
     (s) => (s.id && requestedIds.includes(s.id)) || requestedIds.includes(s.name)
   );
+  if (selectedServices.length === 0 && isPostgresConfigured()) {
+    const pgCfg = await fetchPublicSalonConfigSnapshotFromPostgres(salonId);
+    if (pgCfg && pgCfg.services.length > 0) {
+      configuredServices = pgCfg.services
+        .filter((s) => s.active)
+        .map((s) => ({
+          id: s.id,
+          name: s.name,
+          price: s.price,
+          durationMins: s.durationMins,
+          bufferAfterMins: s.bufferAfterMins,
+          active: s.active,
+          eligibleStylists: s.eligibleStylists.length > 0 ? s.eligibleStylists : undefined,
+        }));
+      settings.enabledServices = configuredServices;
+      selectedServices = configuredServices.filter(
+        (s) => (s.id && requestedIds.includes(s.id)) || requestedIds.includes(s.name)
+      );
+    }
+  }
   if (selectedServices.length === 0) {
     return {
       statusCode: 400,
@@ -6048,11 +6352,11 @@ export async function createCustomerFlowBooking(
     };
   }
 
-  const normPhone = cleanPhone.replace(/\s+/g, '');
+  const phoneKey = canonicalPhoneKey(cleanPhone);
   const existingClient =
     verifiedClient ||
     store.clients.find(
-      (c) => c.salonId === salonId && c.phone.replace(/\s+/g, '') === normPhone
+      (c) => c.salonId === salonId && canonicalPhoneKey(c.phone) === phoneKey
     );
   const savedInfo = resolveSavedNameStatus(existingClient);
   const providedName = sanitizePlainText(input.clientName || '', 80);
@@ -6149,13 +6453,6 @@ export async function createCustomerFlowBooking(
   const serviceNamesSummary = selectedServices.map((s) => s.name).join(' + ');
   const apptId = isDemo
     ? `DEMO-${Date.now().toString().slice(-4)}`
-    : cleanIdempotencyKey
-    ? `BK-WEB-${crypto
-        .createHash('sha256')
-        .update(`${salonId}:${cleanIdempotencyKey}`)
-        .digest('hex')
-        .slice(0, 20)
-        .toUpperCase()}`
     : `BK-WEB-${Date.now().toString().slice(-4)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
 
   let clientId = existingClient?.id || `demo-cli-${Date.now().toString(36)}`;
@@ -6264,46 +6561,6 @@ export async function createCustomerFlowBooking(
           ok: false,
           code: 'DB_UNAVAILABLE',
           error: pgCheck.error,
-        },
-      };
-    }
-
-    if (pgCheck.duplicate) {
-      const existingBooking = await getBookingByAccessTokenFromPostgres(rawAccessToken);
-      if (!existingBooking) {
-        return {
-          statusCode: 503,
-          payload: {
-            ok: false,
-            code: 'DB_UNAVAILABLE',
-            error: 'The existing booking was found, but its secure management link could not be recovered.',
-          },
-        };
-      }
-      const existingAppointment = mapPgBookingToConciergeAppointment(
-        existingBooking,
-        existingBooking.timezoneOffsetHours
-      );
-      const recognizeToken = signCustomerRecognizeToken({
-        salonId,
-        publicCode: existingBooking.salonPublicCode,
-        clientId: existingBooking.clientId,
-      });
-      return {
-        statusCode: 200,
-        recognizeCookieToken: recognizeToken,
-        payload: {
-          ok: true,
-          isDemo: false,
-          appointment: existingAppointment,
-          appliedDeal: null,
-          currencySymbol: existingBooking.currencySymbol,
-          address: existingBooking.address,
-          googleMapsUrl: existingBooking.googleMapsUrl,
-          bookingManagementToken: rawAccessToken,
-          bookingManagementPath: `/b/${rawAccessToken}`,
-          personalReturningShareUrl: `/s/${encodeURIComponent(existingBooking.salonPublicCode)}?c=${encodeURIComponent(recognizeToken)}`,
-          maskedPhone: maskPhoneNumber(existingBooking.clientPhone),
         },
       };
     }
