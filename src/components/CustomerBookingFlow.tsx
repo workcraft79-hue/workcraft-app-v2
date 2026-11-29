@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  BadgeCheck,
   Calendar,
   CalendarPlus,
   Check,
@@ -11,6 +12,7 @@ import {
   Edit2,
   ExternalLink,
   MapPin,
+  MessageCircle,
   Phone,
   RefreshCw,
   RotateCcw,
@@ -30,6 +32,7 @@ import type {
   SalonDeal,
 } from '../types/concierge';
 import { LOGO_URL } from '../data/portalData';
+import { PhoneE164Input, deriveDefaultDialCode } from './PhoneE164Input';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -79,10 +82,13 @@ interface FlowCopy {
   firstTimeSubtitle: string;
   saveDetailsBtn: string;
   savingDetailsBtn: string;
+  saveWhatsappLinkBtn: string;
   installAppBtn: string;
   appInstalledMsg: string;
   installManualHint: string;
+  detailsSavedTitle: string;
   detailsSavedMsg: string;
+  detailsSavedWhatsappSent: string;
   summaryTitle: string;
   clientNameRow: string;
   phoneRow: string;
@@ -96,12 +102,16 @@ interface FlowCopy {
   changeBtn: string;
   noSlotsForDate: string;
   closedOnDate: string;
+  availabilityErrorText: string;
+  retrySlotsBtn: string;
   noBarberAtSlot: string;
   availableLabel: string;
   freeShort: string;
   checkingSlots: string;
+  confirmedStamp: string;
   confirmedTitle: string;
   confirmedSubtitle: string;
+  manageBookingPassBtn: string;
   canceledTitle: string;
   canceledSubtitle: string;
   rescheduledNotice: string;
@@ -144,7 +154,7 @@ const EN_FLOW_COPY: FlowCopy = {
   selectBarber: '4. Available Barber',
   yourDetails: '5. Your Details',
   yourNamePlaceholder: 'Enter your full name',
-  yourPhoneLabel: 'Mobile Number',
+  yourPhoneLabel: 'WhatsApp Number',
   returningWelcome: 'Welcome back',
   howCanIHelp: 'How can I help you today?',
   menuBookBtn: '1. Book Appointment',
@@ -157,15 +167,19 @@ const EN_FLOW_COPY: FlowCopy = {
   rebookLastBtn: 'Rebook Last Visit',
   firstTimeTitle: 'First-Time Visit? Save Your Profile',
   firstTimeSubtitle:
-    'Enter your full name and mobile number once to recognize you on your next visit.',
+    'Enter your full name and WhatsApp number once to recognize you automatically next time.',
   saveDetailsBtn: 'Save My Details',
   savingDetailsBtn: 'Saving...',
+  saveWhatsappLinkBtn: 'Save Link to My WhatsApp',
   installAppBtn: 'Install Salon App',
   appInstalledMsg: 'Salon app prompt triggered. Add to your home screen for 1-tap booking.',
   installManualHint:
     'In your browser menu, tap "Add to Home Screen" or "Install App" for instant 1-tap access.',
+  detailsSavedTitle: 'Details Saved',
   detailsSavedMsg:
-    'Your details are saved. You can continue booking here or install this salon app:',
+    'Profile saved. Keep your personal booking link in WhatsApp or install this salon app:',
+  detailsSavedWhatsappSent:
+    'Profile saved & personal booking link dispatched to your WhatsApp number.',
   summaryTitle: 'Booking Summary',
   clientNameRow: 'Client Name',
   phoneRow: 'Phone Number',
@@ -179,14 +193,18 @@ const EN_FLOW_COPY: FlowCopy = {
   changeBtn: 'Change',
   noSlotsForDate: 'No open slots left for this date & duration. Try another date.',
   closedOnDate: 'Salon is closed on this date.',
+  availabilityErrorText: 'Could not load live salon slots right now.',
+  retrySlotsBtn: 'Retry Slots',
   noBarberAtSlot:
     'Everyone is booked at this exact time. Please pick another time slot above — a slot right before or after is usually open.',
   availableLabel: 'Available',
   freeShort: 'free',
   checkingSlots: 'Checking live salon slots...',
+  confirmedStamp: 'CONFIRMED',
   confirmedTitle: 'Appointment Confirmed',
   confirmedSubtitle:
     'Your chair is reserved. You can reschedule or cancel directly below anytime.',
+  manageBookingPassBtn: 'Open Booking Pass & Receipt',
   canceledTitle: 'Appointment Canceled',
   canceledSubtitle:
     'Your slot has been released and the salon counter has been notified.',
@@ -217,7 +235,7 @@ const EN_FLOW_COPY: FlowCopy = {
   errSelectService: 'Please select at least one service.',
   errSelectSlotBarber: 'Please select an available date, arrival time, and barber.',
   errEnterName: 'Please enter your complete name before confirming.',
-  errEnterPhone: 'Please enter a valid mobile number.',
+  errEnterPhone: 'Please select a valid country code (+971, +92, etc.) and mobile number.',
   callSalonLabel: 'Call Salon Directly',
   demoHiddenBarberNote: (barber, slot) =>
     `${barber} is busy at ${slot}. You can pick another available stylist below, or choose an earlier or later time slot.`,
@@ -234,7 +252,7 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
     selectBarber: '4. Dastyab Barber Chunein',
     yourDetails: '5. Aap Ki Maloomat',
     yourNamePlaceholder: 'Apna mukammal naam likhein',
-    yourPhoneLabel: 'Mobile Number',
+    yourPhoneLabel: 'WhatsApp Number',
     returningWelcome: 'Khush amdeed',
     howCanIHelp: 'Aaj hum aap ki kya madad kar sakte hain?',
     menuBookBtn: '1. Book Appointment',
@@ -246,15 +264,23 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
     rebookLastBtn: 'Pichli Service Dobara Book Karein',
     firstTimeTitle: 'Pehli Martaba Tashreef Laye Hain?',
     firstTimeSubtitle:
-      'Apna mukammal naam aur mobile number ek dafa save karein taake agli baar aap ko pehchana ja sake.',
+      'Apna mukammal naam aur WhatsApp number ek dafa save karein taake agli baar khud-ba-khud pehchan ho sake.',
     saveDetailsBtn: 'Maloomat Mehfooz Karein',
     savingDetailsBtn: 'Mehfooz ho raha hai...',
+    saveWhatsappLinkBtn: 'Apna Link WhatsApp Par Save Karein',
     installAppBtn: 'Salon App Install Karein',
     appInstalledMsg: 'Home screen par 1-tap booking ke liye salon app shamil karein.',
     installManualHint:
       'Browser menu mein "Add to Home Screen" ya "Install App" par click karein.',
+    detailsSavedTitle: 'Maloomat Mehfooz Ho Gayin',
     detailsSavedMsg:
-      'Profile mehfooz ho gayi. Apna zaati booking link copy karein ya salon app install karein:',
+      'Profile mehfooz ho gayi. Apna zaati link WhatsApp par save karein ya app install karein:',
+    detailsSavedWhatsappSent:
+      'Profile mehfooz ho gayi aur zaati booking link aap ke WhatsApp par bhej diya gaya hai.',
+    availabilityErrorText: 'Abhi live slots load nahi ho sake. Dobara koshish karein.',
+    retrySlotsBtn: 'Dobara Check Karein',
+    confirmedStamp: 'CONFIRMED',
+    manageBookingPassBtn: 'Booking Pass aur Receipt Kholein',
     summaryTitle: 'Booking Summary',
     clientNameRow: 'Client Naam',
     phoneRow: 'Phone Number',
@@ -311,7 +337,7 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
     selectBarber: '4. دستیاب باربر منتخب کریں',
     yourDetails: '5. آپ کی تفصیلات',
     yourNamePlaceholder: 'اپنا مکمل نام لکھیں',
-    yourPhoneLabel: 'موبائل نمبر',
+    yourPhoneLabel: 'واٹس ایپ نمبر',
     returningWelcome: 'خوش آمدید',
     howCanIHelp: 'آج ہم آپ کی کیا مدد کر سکتے ہیں؟',
     menuBookBtn: '1. اپائنٹمنٹ بک کریں',
@@ -327,12 +353,20 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
       'اپنا نام اور واٹس ایپ نمبر ایک بار محفوظ کریں تاکہ اگلی بار خودکار شناخت ہو سکے۔',
     saveDetailsBtn: 'تفصیلات محفوظ کریں',
     savingDetailsBtn: 'محفوظ ہو رہا ہے...',
+    saveWhatsappLinkBtn: 'میرا لنک واٹس ایپ میں محفوظ کریں',
     installAppBtn: 'سیلون ایپ انسٹال کریں',
     appInstalledMsg: 'فوری بکنگ کے لیے اپنی ہوم اسکرین پر سیلون ایپ شامل کریں۔',
     installManualHint:
       'فوری رسائی کے لیے براؤزر مینو میں "Add to Home Screen" یا "Install App" پر کلک کریں۔',
+    detailsSavedTitle: 'تفصیلات محفوظ ہو گئیں',
     detailsSavedMsg:
       'پروفائل محفوظ ہو گیا۔ اپنا ذاتی بکنگ لنک واٹس ایپ میں محفوظ کریں یا ایپ انسٹال کریں:',
+    detailsSavedWhatsappSent:
+      'پروفائل محفوظ ہو گیا اور ذاتی بکنگ لنک آپ کے واٹس ایپ نمبر پر بھیج دیا گیا ہے۔',
+    availabilityErrorText: 'اس وقت دستیاب اوقات لوڈ نہیں ہو سکے۔ براہ کرم دوبارہ کوشش کریں۔',
+    retrySlotsBtn: 'دوبارہ کوشش کریں',
+    confirmedStamp: 'تصدیق شدہ',
+    manageBookingPassBtn: 'بکنگ پاس اور رسید کھولیں',
     summaryTitle: 'بکنگ کا خلاصہ',
     clientNameRow: 'گاہک کا نام',
     phoneRow: 'فون نمبر',
@@ -398,7 +432,7 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
     selectBarber: '4. الحلاق المتاح',
     yourDetails: '5. بياناتك',
     yourNamePlaceholder: 'أدخل اسمك الكامل',
-    yourPhoneLabel: 'رقم الهاتف',
+    yourPhoneLabel: 'رقم الواتساب',
     returningWelcome: 'أهلاً بعودتك',
     howCanIHelp: 'كيف يمكننا خدمتك اليوم؟',
     menuBookBtn: '1. حجز موعد',
@@ -410,14 +444,21 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
     visitsLabel: 'زيارات',
     rebookLastBtn: 'إعادة حجز الزيارة السابقة',
     firstTimeTitle: 'زيارتك الأولى؟ احفظ بياناتك الآن',
-    firstTimeSubtitle: 'أدخل اسمك ورقم هاتفك المحمول مرة واحدة ليتم التعرف عليك في زيارتك القادمة.',
+    firstTimeSubtitle: 'أدخل اسمك ورقم الواتساب مرة واحدة ليتم التعرف عليك تلقائياً في المرة القادمة.',
     saveDetailsBtn: 'حفظ بياناتي',
     savingDetailsBtn: 'جاري الحفظ...',
+    saveWhatsappLinkBtn: 'احفظ الرابط في الواتساب الخاص بي',
     installAppBtn: 'تثبيت تطبيق الصالون',
     appInstalledMsg: 'أضف الصالون إلى شاشتك الرئيسية للحجز بضغطة واحدة.',
     installManualHint:
       'من قائمة المتصفح، اختر "إضافة إلى الشاشة الرئيسية" أو "تثبيت التطبيق".',
-    detailsSavedMsg: 'تم حفظ ملفك. انسخ رابط الحجز الشخصي أو ثبّت تطبيق الصالون:',
+    detailsSavedTitle: 'تم حفظ البيانات',
+    detailsSavedMsg: 'تم حفظ ملفك. احفظ رابط الحجز في الواتساب أو ثبّت تطبيق الصالون:',
+    detailsSavedWhatsappSent: 'تم حفظ الملف وإرسال رابط الحجز الشخصي إلى رقم الواتساب الخاص بك.',
+    availabilityErrorText: 'تعذر تحميل المواعيد المتاحة حالياً. يرجى المحاولة مرة أخرى.',
+    retrySlotsBtn: 'إعادة المحاولة',
+    confirmedStamp: 'مؤكد',
+    manageBookingPassBtn: 'عرض بطاقة الحجز والإيصال',
     summaryTitle: 'ملخص الحجز',
     clientNameRow: 'اسم العميل',
     phoneRow: 'رقم الهاتف',
@@ -480,7 +521,7 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
     selectBarber: '4. Barbiere Disponibile',
     yourDetails: '5. I Tuoi Dati',
     yourNamePlaceholder: 'Inserisci il tuo nome completo',
-    yourPhoneLabel: 'Numero di cellulare',
+    yourPhoneLabel: 'Numero WhatsApp',
     returningWelcome: 'Bentornato',
     howCanIHelp: 'Come posso aiutarti oggi?',
     menuBookBtn: '1. Prenota Appuntamento',
@@ -492,10 +533,16 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
     rebookLastBtn: 'Riprenota Ultima Visita',
     firstTimeTitle: 'Prima Visita? Salva il Profilo',
     firstTimeSubtitle:
-      'Inserisci nome e numero di cellulare per essere riconosciuto alla prossima visita.',
+      'Inserisci nome e numero WhatsApp una volta per essere riconosciuto automaticamente.',
     saveDetailsBtn: 'Salva i Miei Dati',
     savingDetailsBtn: 'Salvataggio...',
+    saveWhatsappLinkBtn: 'Salva Link su WhatsApp',
     installAppBtn: 'Installa App Salone',
+    detailsSavedTitle: 'Dati Salvati',
+    availabilityErrorText: 'Impossibile caricare gli orari disponibili in questo momento.',
+    retrySlotsBtn: 'Riprova',
+    confirmedStamp: 'CONFERMATO',
+    manageBookingPassBtn: 'Apri Pass e Ricevuta',
     summaryTitle: 'Riepilogo Prenotazione',
     confirmBtn: 'Conferma Appuntamento',
     confirmingBtn: 'Conferma in corso...',
@@ -538,7 +585,7 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
     selectBarber: '4. Свободный мастер',
     yourDetails: '5. Ваши данные',
     yourNamePlaceholder: 'Введите полное имя',
-    yourPhoneLabel: 'Номер мобильного телефона',
+    yourPhoneLabel: 'Номер WhatsApp',
     returningWelcome: 'С возвращением',
     howCanIHelp: 'Чем мы можем помочь вам сегодня?',
     menuBookBtn: '1. Записаться на приём',
@@ -550,10 +597,16 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
     rebookLastBtn: 'Повторить прошлый визит',
     firstTimeTitle: 'Первый визит? Сохраните профиль',
     firstTimeSubtitle:
-      'Укажите имя и номер мобильного телефона, чтобы мы узнавали вас при следующем посещении.',
+      'Укажите имя и номер WhatsApp один раз, чтобы мы узнавали вас автоматически.',
     saveDetailsBtn: 'Сохранить данные',
     savingDetailsBtn: 'Сохранение...',
+    saveWhatsappLinkBtn: 'Сохранить ссылку в WhatsApp',
     installAppBtn: 'Установить приложение салона',
+    detailsSavedTitle: 'Данные сохранены',
+    availabilityErrorText: 'Не удалось загрузить свободное время. Попробуйте снова.',
+    retrySlotsBtn: 'Повторить',
+    confirmedStamp: 'ПОДТВЕРЖДЕНО',
+    manageBookingPassBtn: 'Открыть талон и квитанцию',
     summaryTitle: 'Детали записи',
     confirmBtn: 'Подтвердить запись',
     confirmingBtn: 'Подтверждение...',
@@ -597,7 +650,7 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
     selectBarber: '4. Coiffeur Disponible',
     yourDetails: '5. Vos Coordonnées',
     yourNamePlaceholder: 'Entrez votre nom complet',
-    yourPhoneLabel: 'Numéro de téléphone mobile',
+    yourPhoneLabel: 'Numéro WhatsApp',
     returningWelcome: 'Bon retour',
     howCanIHelp: 'Comment puis-je vous aider aujourd’hui ?',
     menuBookBtn: '1. Prendre Rendez-vous',
@@ -608,7 +661,13 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
     rebookLastBtn: 'Reprendre le dernier rendez-vous',
     firstTimeTitle: 'Première visite ? Enregistrez votre profil',
     saveDetailsBtn: 'Enregistrer mes infos',
+    saveWhatsappLinkBtn: 'Enregistrer le lien sur WhatsApp',
     installAppBtn: 'Installer l’App du Salon',
+    detailsSavedTitle: 'Coordonnées Enregistrées',
+    availabilityErrorText: 'Impossible de charger les créneaux pour le moment.',
+    retrySlotsBtn: 'Réessayer',
+    confirmedStamp: 'CONFIRMÉ',
+    manageBookingPassBtn: 'Ouvrir le Pass & Reçu',
     confirmBtn: 'Confirmer le Rendez-vous',
     changeBtn: 'Modifier',
     availableLabel: 'Disponible',
@@ -636,7 +695,7 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
     selectBarber: '4. Verfügbarer Barber',
     yourDetails: '5. Ihre Daten',
     yourNamePlaceholder: 'Vollständigen Namen eingeben',
-    yourPhoneLabel: 'Mobilnummer',
+    yourPhoneLabel: 'WhatsApp-Nummer',
     returningWelcome: 'Willkommen zurück',
     howCanIHelp: 'Wie kann ich Ihnen heute helfen?',
     menuBookBtn: '1. Termin buchen',
@@ -647,7 +706,13 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
     rebookLastBtn: 'Letzten Besuch erneut buchen',
     firstTimeTitle: 'Erster Besuch? Profil speichern',
     saveDetailsBtn: 'Meine Daten speichern',
+    saveWhatsappLinkBtn: 'Link in WhatsApp speichern',
     installAppBtn: 'Salon-App installieren',
+    detailsSavedTitle: 'Daten Gespeichert',
+    availabilityErrorText: 'Verfügbare Zeiten konnten derzeit nicht geladen werden.',
+    retrySlotsBtn: 'Erneut versuchen',
+    confirmedStamp: 'BESTÄTIGT',
+    manageBookingPassBtn: 'Buchungspass & Beleg öffnen',
     confirmBtn: 'Termin bestätigen',
     changeBtn: 'Ändern',
     availableLabel: 'Verfügbar',
@@ -676,7 +741,7 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
     selectBarber: '4. Barbero Disponible',
     yourDetails: '5. Tus Datos',
     yourNamePlaceholder: 'Ingresa tu nombre completo',
-    yourPhoneLabel: 'Número de móvil',
+    yourPhoneLabel: 'Número de WhatsApp',
     returningWelcome: 'Bienvenido de nuevo',
     howCanIHelp: '¿Cómo puedo ayudarte hoy?',
     menuBookBtn: '1. Reservar Cita',
@@ -687,7 +752,13 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
     rebookLastBtn: 'Repetir última visita',
     firstTimeTitle: '¿Primera visita? Guarda tu perfil',
     saveDetailsBtn: 'Guardar mis datos',
+    saveWhatsappLinkBtn: 'Guardar enlace en WhatsApp',
     installAppBtn: 'Instalar App del Salón',
+    detailsSavedTitle: 'Datos Guardados',
+    availabilityErrorText: 'No se pudieron cargar los horarios disponibles en este momento.',
+    retrySlotsBtn: 'Reintentar',
+    confirmedStamp: 'CONFIRMADA',
+    manageBookingPassBtn: 'Abrir Pase y Recibo',
     confirmBtn: 'Confirmar Cita',
     changeBtn: 'Cambiar',
     availableLabel: 'Disponible',
@@ -795,17 +866,6 @@ function buildBookingIcsDataUrl(params: {
   return `data:text/calendar;charset=utf-8,${encodeURIComponent(ics)}`;
 }
 
-function isValidE164PhoneInput(value: string): boolean {
-  const raw = value.trim();
-  if (!/^\+[\d\s().-]+$/.test(raw)) return false;
-  const canonical = `+${raw.slice(1).replace(/\D/g, '')}`;
-  if (!/^\+[1-9]\d{7,14}$/.test(canonical)) return false;
-  // Match the server's E.164 rule: Pakistani numbers must not retain
-  // the domestic trunk zero after the +92 country code.
-  if (canonical.startsWith('+92') && canonical[3] === '0') return false;
-  return true;
-}
-
 export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
   salonId,
   salonCode,
@@ -837,10 +897,16 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
   const [selectedTimeSlot, setSelectedTimeSlot] = useState<string>('');
   const [selectedBarber, setSelectedBarber] = useState<string>('');
   const [clientPhone, setClientPhone] = useState<string>(initialClientPhone);
+  const [clientCountryCode, setClientCountryCode] = useState<string>('+92');
+  const [clientPhoneValid, setClientPhoneValid] = useState<boolean>(false);
   const [clientNameInput, setClientNameInput] = useState<string>('');
   const [savingProfile, setSavingProfile] = useState(false);
   const [personalShareUrl, setPersonalShareUrl] = useState<string | null>(null);
-  const [copiedPersonalShareUrl, setCopiedPersonalShareUrl] = useState(false);
+  const [justSavedProfileInSession, setJustSavedProfileInSession] = useState(false);
+  const [openedWithReturningIdentity, setOpenedWithReturningIdentity] = useState(false);
+  const [whatsappAutoSent, setWhatsappAutoSent] = useState(false);
+  const [availabilityError, setAvailabilityError] = useState<string | null>(null);
+  const [isStandaloneApp, setIsStandaloneApp] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [quotaContactPhone, setQuotaContactPhone] = useState<string | null>(null);
@@ -848,6 +914,7 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
   const [availabilityReloadTick, setAvailabilityReloadTick] = useState(0);
   const [configReloadTick, setConfigReloadTick] = useState(0);
   const [copiedLocation, setCopiedLocation] = useState(false);
+  const [copiedShareLink, setCopiedShareLink] = useState(false);
 
   // Returning Client 4-Button Interactive Menu State
   const [activeMenuPanel, setActiveMenuPanel] = useState<
@@ -892,19 +959,32 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
   useEffect(() => {
     if (initialClientPhone) {
       setClientPhone(initialClientPhone);
+      setClientPhoneValid(/^\+\d{8,15}$/.test(initialClientPhone.replace(/[^\d+]/g, '')));
     }
   }, [initialClientPhone]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    const checkStandalone = () => {
+      const mediaStandalone =
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(display-mode: standalone)').matches;
+      const iosStandalone = Boolean(
+        (window.navigator as Navigator & { standalone?: boolean }).standalone
+      );
+      setIsStandaloneApp(mediaStandalone || iosStandalone);
+    };
+    checkStandalone();
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
       deferredInstallPromptRef.current = e as BeforeInstallPromptEvent;
       setCanNativeInstall(true);
     };
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    window.addEventListener('appinstalled', checkStandalone);
     return () => {
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+      window.removeEventListener('appinstalled', checkStandalone);
     };
   }, []);
 
@@ -949,10 +1029,12 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
         if (cancelled) return;
         setConfig(data);
         setSelectedDate((prev) => prev || data.todayDate);
-
-        if (cToken && data.publicCode) {
-          setPersonalShareUrl(`/s/${data.publicCode}?c=${encodeURIComponent(cToken)}`);
-        }
+        setClientCountryCode((prev) =>
+          clientPhone ? prev : deriveDefaultDialCode(data.region, data.publicContactPhone)
+        );
+        // Only show "Welcome back" when the initial load recognizes a returning client (?c= or cookie).
+        // Do NOT re-populate personalShareUrl on load, so opening a copied ?c= link suppresses Copy/Install boxes.
+        setOpenedWithReturningIdentity(Boolean(data.returningClient));
 
         if (
           data.availableLanguages.length > 0 &&
@@ -1034,6 +1116,7 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
     if (!selectedDate) return;
     let cancelled = false;
     setLoadingSlots(true);
+    setAvailabilityError(null);
     const params = new URLSearchParams({
       date: selectedDate,
       durationMins: String(totalDurationMins),
@@ -1049,10 +1132,11 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
     fetch(
       `/api/public/salons/${encodeURIComponent(effectiveSalonCode)}/availability?${params.toString()}`
     )
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error('Failed availability'))))
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
       .then((data: CustomerAvailabilityResponse) => {
         if (cancelled) return;
         setAvailability(data);
+        setAvailabilityError(null);
         if (!data.isOpen || data.slots.length === 0) {
           setSelectedTimeSlot('');
           setSelectedBarber('');
@@ -1075,7 +1159,10 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
         }
       })
       .catch(() => {
-        if (!cancelled) setAvailability(null);
+        if (!cancelled) {
+          setAvailability(null);
+          setAvailabilityError('availability_failed');
+        }
       })
       .finally(() => {
         if (!cancelled) setLoadingSlots(false);
@@ -1162,6 +1249,12 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
     return config?.returningClient?.clientName || null;
   }, [isDemo, demoForceNewCustomer, demoSavedCustomerName, config]);
 
+  const showWelcomeBackHub = useMemo(() => {
+    if (!effectiveSavedName) return false;
+    if (isDemo) return true;
+    return openedWithReturningIdentity || (config?.returningClient?.totalVisits ?? 0) > 0;
+  }, [effectiveSavedName, isDemo, openedWithReturningIdentity, config?.returningClient?.totalVisits]);
+
   const copy = FLOW_COPY[activeLang] || FLOW_COPY.en;
   const dir: 'ltr' | 'rtl' = activeLang === 'ur' || activeLang === 'ar' ? 'rtl' : 'ltr';
   const upcomingDates = useMemo(
@@ -1223,17 +1316,8 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
     setInstallNotice(copy.installManualHint);
   };
 
-  const handleCopyPersonalBookingLink = async () => {
-    if (!personalShareUrl || typeof window === 'undefined') return;
-    const fullUrl = new URL(personalShareUrl, window.location.origin).toString();
-    try {
-      await navigator.clipboard.writeText(fullUrl);
-      setCopiedPersonalShareUrl(true);
-      window.setTimeout(() => setCopiedPersonalShareUrl(false), 2500);
-    } catch {
-      setErrorMsg('Could not copy the link automatically. Open the booking page and copy its address.');
-    }
-  };
+  const isEnteredPhoneE164Valid =
+    clientPhoneValid || /^\+\d{8,15}$/.test(clientPhone.replace(/[^\d+]/g, ''));
 
   const handleSaveClientProfile = async () => {
     if (!config) return;
@@ -1242,8 +1326,8 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
       setErrorMsg(copy.errEnterName);
       return;
     }
-    if (!isValidE164PhoneInput(clientPhone)) {
-      setErrorMsg('Enter an international number. For Pakistan, remove the first 0 after +92 (example: +92 316 1234567).');
+    if (!clientPhone.trim() || !isEnteredPhoneE164Valid) {
+      setErrorMsg(copy.errEnterPhone);
       return;
     }
     setSavingProfile(true);
@@ -1257,6 +1341,7 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
           body: JSON.stringify({
             name: clientNameInput.trim(),
             phone: clientPhone.trim(),
+            countryCode: clientCountryCode,
             preferredLanguage: activeLang,
           }),
         }
@@ -1267,6 +1352,8 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
         return;
       }
       setPersonalShareUrl(data.personalReturningShareUrl || null);
+      setJustSavedProfileInSession(true);
+      setWhatsappAutoSent(Boolean(data.whatsappLinkAutoSent));
       if (data.returningClient) {
         setConfig((prev) =>
           prev
@@ -1320,6 +1407,16 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
     }
   };
 
+  const handleCopyPersonalLink = async (fullUrl: string) => {
+    try {
+      await navigator.clipboard.writeText(fullUrl);
+      setCopiedShareLink(true);
+      setTimeout(() => setCopiedShareLink(false), 2500);
+    } catch {
+      setCopiedShareLink(false);
+    }
+  };
+
   const handleConfirmBooking = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!config) return;
@@ -1340,8 +1437,8 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
       setErrorMsg(copy.errEnterName);
       return;
     }
-    if (!config.returningClient && !isDemo && !isValidE164PhoneInput(clientPhone)) {
-      setErrorMsg('Include the country code, for example +92 300 1234567.');
+    if (!config.returningClient && !isDemo && (!clientPhone.trim() || !isEnteredPhoneE164Valid)) {
+      setErrorMsg(copy.errEnterPhone);
       return;
     }
 
@@ -1356,6 +1453,7 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
         credentials: 'include',
         body: JSON.stringify({
           clientPhone: clientPhone.trim() || undefined,
+          countryCode: clientCountryCode,
           clientName: effectiveSavedName || clientNameInput.trim(),
           preferredLanguage: activeLang,
           serviceIds: selectedServiceIds,
@@ -1639,6 +1737,11 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
           const sharePath = confirmedResult.personalReturningShareUrl || personalShareUrl;
           const fullShareUrl =
             sharePath && typeof window !== 'undefined' ? `${window.location.origin}${sharePath}` : sharePath || '';
+          const waPersonalHref = fullShareUrl
+            ? `https://wa.me/?text=${encodeURIComponent(
+                `${config.salonName} — My Personal 2-Tap Booking Link: ${fullShareUrl}`
+              )}`
+            : '';
           const icsHref = buildBookingIcsDataUrl({
             bookingId: confirmedResult.appointment.id,
             salonName: config.salonName,
@@ -1666,9 +1769,13 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                   <p className="text-xs text-[#FCA5A5] leading-relaxed">{copy.canceledSubtitle}</p>
                 </div>
               ) : (
-                <div className="rounded-2xl border border-[#116329] bg-[#0D3822] p-5 text-center space-y-2">
+                <div className="rounded-2xl border border-[#116329] bg-[#0D3822] p-5 text-center space-y-2.5">
                   <div className="mx-auto size-12 rounded-full bg-[#3FB950]/20 border border-[#3FB950] grid place-items-center text-[#3FB950]">
                     <CheckCircle2 className="size-6" />
+                  </div>
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded border border-[#3FB950]/60 bg-[#0D1117]/60 text-[11px] font-mono font-bold tracking-wider text-[#3FB950]">
+                    <BadgeCheck className="size-3.5" />
+                    <span>{copy.confirmedStamp}</span>
                   </div>
                   <h2 className="text-lg font-bold text-[#F0F6FC]">{copy.confirmedTitle}</h2>
                   <p className="text-xs text-[#A7F3D0] leading-relaxed">{copy.confirmedSubtitle}</p>
@@ -1700,9 +1807,16 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
               <div className="rounded-2xl border border-[#30363D] bg-[#1F242D] p-4 space-y-2.5 text-sm">
                 <div className="flex items-center justify-between border-b border-[#30363D] pb-2">
                   <span className="text-xs font-mono text-[#8B949E]">{copy.bookingIdLabel}</span>
-                  <span dir="ltr" className="font-mono font-bold text-[#06B6D4] tabular-nums">
-                    {confirmedResult.appointment.id}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    {!isCanceledInFlow && (
+                      <span className="text-[10px] font-mono font-bold tracking-wider text-[#3FB950] border border-[#3FB950]/50 bg-[#0D3822] px-1.5 py-0.5 rounded">
+                        {copy.confirmedStamp}
+                      </span>
+                    )}
+                    <span dir="ltr" className="font-mono font-bold text-[#06B6D4] tabular-nums">
+                      {confirmedResult.appointment.id}
+                    </span>
+                  </div>
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs text-[#8B949E]">{copy.clientNameRow}</span>
@@ -1920,9 +2034,30 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                 </div>
               )}
 
-              {/* Calendar download and booking management link */}
+              {/* Calendar .ics + Direct Booking Pass (/b/:token) + Save Link to My WhatsApp */}
               {!isCanceledInFlow && (
                 <div className="space-y-2">
+                  {confirmedResult.bookingManagementPath && (
+                    onNavigate ? (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate(confirmedResult.bookingManagementPath!)}
+                        className="w-full min-h-[42px] rounded-xl border border-[#06B6D4]/60 bg-[#0D2138] hover:bg-[#06B6D4]/15 text-xs font-bold text-[#7DD3FC] flex items-center justify-center gap-2 transition"
+                      >
+                        <ExternalLink className="size-4 text-[#06B6D4]" />
+                        <span>{copy.manageBookingPassBtn}</span>
+                      </button>
+                    ) : (
+                      <a
+                        href={confirmedResult.bookingManagementPath}
+                        className="w-full min-h-[42px] rounded-xl border border-[#06B6D4]/60 bg-[#0D2138] hover:bg-[#06B6D4]/15 text-xs font-bold text-[#7DD3FC] flex items-center justify-center gap-2 transition"
+                      >
+                        <ExternalLink className="size-4 text-[#06B6D4]" />
+                        <span>{copy.manageBookingPassBtn}</span>
+                      </a>
+                    )
+                  )}
+
                   <a
                     href={icsHref}
                     download={`booking-${confirmedResult.appointment.id}.ics`}
@@ -1932,16 +2067,17 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                     <span>{copy.addToCalendarBtn}</span>
                   </a>
 
-                  {!confirmedResult.isDemo && confirmedResult.bookingManagementPath && (
+                  {waPersonalHref && (
                     <a
-                      href={confirmedResult.bookingManagementPath}
+                      href={waPersonalHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
                       className="w-full min-h-[44px] rounded-xl bg-[#06B6D4] hover:bg-[#0891B2] text-[#0D1117] text-xs font-bold flex items-center justify-center gap-2 transition"
                     >
-                      <Calendar className="size-4" />
-                      <span>Manage Booking &amp; Get Salon Updates</span>
+                      <MessageCircle className="size-4" />
+                      <span>{copy.saveWhatsappLinkBtn}</span>
                     </a>
                   )}
-
                 </div>
               )}
 
@@ -2016,8 +2152,8 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
           /* Single Continuous Multi-Field Booking Form + Personalized 4-Option Welcome Hub */
           <form onSubmit={handleConfirmBooking} className="flex-1 flex flex-col min-h-0">
             <div className="flex-1 overflow-y-auto p-4 space-y-4">
-              {/* Personalized Returning Greeting + 4 Clickable Action Buttons */}
-              {effectiveSavedName && (
+              {/* Personalized Returning Greeting + 4 Clickable Action Buttons (true returning visits only) */}
+              {showWelcomeBackHub && (
                 <div className="rounded-xl border border-[#30363D] bg-[#1F242D] p-3.5 space-y-3">
                   <div className="flex items-start justify-between gap-2">
                     <div>
@@ -2199,30 +2335,33 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                 </div>
               )}
 
-              {/* First-Time QR Onboarding Card — Full Name + Mobile Number */}
+              {/* First-Time QR Onboarding Card — Strictly Full Name + Split International WhatsApp Number */}
               {!isDemo && !config.returningClient && (
-                <div className="rounded-xl border border-[#30363D] bg-[#1F242D] p-3.5 space-y-2.5">
+                <div className="rounded-xl border border-[#30363D] bg-[#1F242D] p-3.5 space-y-3">
                   <div>
                     <p className="text-xs font-bold text-[#F0F6FC]">{copy.firstTimeTitle}</p>
                     <p className="text-[11px] text-[#8B949E] leading-snug mt-0.5">
                       {copy.firstTimeSubtitle}
                     </p>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="space-y-2.5">
                     <input
                       type="text"
                       value={clientNameInput}
                       onChange={(e) => setClientNameInput(e.target.value)}
                       placeholder={copy.yourNamePlaceholder}
-                      className="min-h-[40px] rounded-xl border border-[#30363D] bg-[#0D1117] px-3 text-xs text-[#F0F6FC] placeholder:text-[#8B949E]/60 focus:outline-none focus:border-[#06B6D4]"
+                      className="w-full min-h-[40px] rounded-xl border border-[#30363D] bg-[#0D1117] px-3 text-xs text-[#F0F6FC] placeholder:text-[#8B949E]/60 focus:outline-none focus:border-[#06B6D4]"
                     />
-                    <input
-                      type="tel"
-                      dir="ltr"
+                    <PhoneE164Input
+                      compact
                       value={clientPhone}
-                      onChange={(e) => setClientPhone(e.target.value)}
-                      placeholder="+92 300 1234567"
-                      className="min-h-[40px] rounded-xl border border-[#30363D] bg-[#0D1117] px-3 text-xs font-mono text-[#F0F6FC] placeholder:text-[#8B949E]/60 focus:outline-none focus:border-[#06B6D4]"
+                      defaultRegion={config.region}
+                      salonContactPhone={config.publicContactPhone}
+                      onChange={({ e164, countryCode, isValid }) => {
+                        setClientPhone(e164);
+                        setClientCountryCode(countryCode);
+                        setClientPhoneValid(isValid);
+                      }}
                     />
                   </div>
                   <button
@@ -2237,39 +2376,61 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                 </div>
               )}
 
-              {/* After saving first-time details: Install Salon App */}
-              {!isDemo && personalShareUrl && typeof window !== 'undefined' && !confirmedResult && (
+              {/* Immediately after initial visit #0 save ONLY: Save Link to My WhatsApp + Copy + Install App (suppressed on copied ?c= / returning visits) */}
+              {!isDemo && justSavedProfileInSession && personalShareUrl && typeof window !== 'undefined' && !confirmedResult && (
                 <div className="rounded-xl border border-[#06B6D4]/50 bg-[#0D2138]/70 p-3 space-y-2">
-                  <p className="text-[11px] text-[#7DD3FC]">{copy.detailsSavedMsg}</p>
-                  <p className="text-[10px] text-[#C9D1D9] leading-snug">Keep this personal link to return anytime, check services and prices, and book a future appointment.</p>
-                  <a
-                    href={new URL(personalShareUrl, window.location.origin).toString()}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="w-full min-h-[38px] rounded-lg border border-[#06B6D4]/50 bg-[#0D1117] hover:border-[#06B6D4] px-3 text-xs font-semibold text-[#06B6D4] flex items-center justify-center gap-1.5 transition"
-                  >
-                    <ExternalLink className="size-3.5" />
-                    <span>Open My Booking Page</span>
-                  </a>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyPersonalBookingLink()}
-                    className="w-full min-h-[38px] rounded-lg border border-[#30363D] bg-[#161B22] hover:border-[#06B6D4] px-3 text-xs font-semibold text-[#F0F6FC] flex items-center justify-center gap-1.5 transition"
-                  >
-                    <Copy className="size-3.5 text-[#06B6D4]" />
-                    <span>{copiedPersonalShareUrl ? copy.copiedBtn : 'Copy My Personal Booking Link'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleInstallAppClick()}
-                    className="w-full min-h-[38px] rounded-lg border border-[#30363D] bg-[#161B22] hover:border-[#06B6D4] px-3 text-xs font-semibold text-[#F0F6FC] flex items-center justify-center gap-1.5 transition"
-                  >
-                    <Download className="size-3.5 text-[#06B6D4]" />
-                    <span>{copy.installAppBtn}</span>
-                    {canNativeInstall && (
-                      <span className="size-1.5 rounded-full bg-[#3FB950]" />
-                    )}
-                  </button>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-bold text-[#F0F6FC] flex items-center gap-1.5">
+                      <CheckCircle2 className="size-3.5 text-[#3FB950] shrink-0" />
+                      <span>{copy.detailsSavedTitle}</span>
+                    </p>
+                    <span dir="ltr" className="text-[11px] font-mono text-[#7DD3FC] tabular-nums">
+                      {config.returningClient?.clientName || clientNameInput}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#7DD3FC]">
+                    {whatsappAutoSent ? copy.detailsSavedWhatsappSent : copy.detailsSavedMsg}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <a
+                      href={`https://wa.me/?text=${encodeURIComponent(
+                        `${config.salonName} — My Personal 2-Tap Booking Link: ${window.location.origin}${personalShareUrl}`
+                      )}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex-1 min-h-[38px] rounded-lg bg-[#06B6D4] hover:bg-[#0891B2] px-3 text-xs font-bold text-[#0D1117] flex items-center justify-center gap-1.5 transition"
+                    >
+                      <MessageCircle className="size-3.5" />
+                      <span>{copy.saveWhatsappLinkBtn}</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopyPersonalLink(`${window.location.origin}${personalShareUrl}`)
+                      }
+                      className="min-h-[38px] rounded-lg border border-[#30363D] bg-[#0D1117] px-2.5 text-[11px] font-semibold text-[#F0F6FC] flex items-center gap-1 shrink-0"
+                    >
+                      {copiedShareLink ? (
+                        <Check className="size-3.5 text-[#3FB950]" />
+                      ) : (
+                        <Copy className="size-3.5 text-[#8B949E]" />
+                      )}
+                      <span>{copiedShareLink ? copy.copiedBtn : copy.copyLocationBtn}</span>
+                    </button>
+                  </div>
+                  {!isStandaloneApp && (
+                    <button
+                      type="button"
+                      onClick={() => void handleInstallAppClick()}
+                      className="w-full min-h-[38px] rounded-lg border border-[#30363D] bg-[#161B22] hover:border-[#06B6D4] px-3 text-xs font-semibold text-[#F0F6FC] flex items-center justify-center gap-1.5 transition"
+                    >
+                      <Download className="size-3.5 text-[#06B6D4]" />
+                      <span>{copy.installAppBtn}</span>
+                      {canNativeInstall && (
+                        <span className="text-[10px] font-mono text-[#3FB950]">· Ready</span>
+                      )}
+                    </button>
+                  )}
                   {installNotice && (
                     <p className="text-[11px] text-[#C9D1D9] leading-snug">{installNotice}</p>
                   )}
@@ -2529,6 +2690,21 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                       <div className="rounded-xl border border-[#30363D] bg-[#1F242D] p-4 text-center text-xs font-mono text-[#8B949E]">
                         {copy.checkingSlots}
                       </div>
+                    ) : availabilityError ? (
+                      <div className="rounded-xl border border-[#da3633] bg-[#4C1C1D] p-3.5 space-y-2.5 text-xs text-[#FCA5A5]">
+                        <div className="flex items-start gap-2">
+                          <AlertCircle className="size-4 shrink-0 mt-0.5 text-[#F87171]" />
+                          <span>{copy.availabilityErrorText}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setAvailabilityReloadTick((t) => t + 1)}
+                          className="min-h-[36px] rounded-lg border border-[#FCA5A5]/40 bg-[#0D1117] hover:border-[#06B6D4] px-3 text-xs font-bold text-[#F0F6FC] inline-flex items-center gap-1.5 transition"
+                        >
+                          <RotateCcw className="size-3.5 text-[#06B6D4]" />
+                          <span>{copy.retrySlotsBtn}</span>
+                        </button>
+                      </div>
                     ) : availability && !availability.isOpen ? (
                       <div className="rounded-xl border border-[#da3633] bg-[#4C1C1D] p-3.5 text-xs text-[#FCA5A5]">
                         {copy.closedOnDate}
@@ -2644,20 +2820,26 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                       )}
 
                       {standalone && !config.returningClient && (
-                        <label className="block space-y-1">
-                          <span className="text-[11px] font-mono text-[#8B949E]">
+                        <div className="space-y-1">
+                          <label
+                            htmlFor="step5-whatsapp-phone"
+                            className="block text-[11px] font-mono text-[#8B949E]"
+                          >
                             {copy.yourPhoneLabel} *
-                          </span>
-                          <input
-                            type="tel"
-                            dir="ltr"
+                          </label>
+                          <PhoneE164Input
+                            inputId="step5-whatsapp-phone"
                             required
                             value={clientPhone}
-                            onChange={(e) => setClientPhone(e.target.value)}
-                            placeholder="+92 300 1234567"
-                            className="w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-3 text-sm font-mono text-[#F0F6FC] focus:outline-none focus:border-[#06B6D4]"
+                            defaultRegion={config.region}
+                            salonContactPhone={config.publicContactPhone}
+                            onChange={({ e164, countryCode, isValid }) => {
+                              setClientPhone(e164);
+                              setClientCountryCode(countryCode);
+                              setClientPhoneValid(isValid);
+                            }}
                           />
-                        </label>
+                        </div>
                       )}
                     </div>
                   </section>
