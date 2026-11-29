@@ -9,21 +9,27 @@ import {
   addStylistLeave,
   addWalkInQueueItem,
   cancelBookingByAccessToken,
+  canSendMetaMessage,
   completeAppointmentAndRecordVisit,
   consumeServicePackageSession,
   createCustomerFlowBooking,
   createSalonDeal,
   deleteSalonDeal,
+  findSalonIdByMetaPhoneNumberId,
   getAvailableSlotsAndBarbers,
   getBookingByAccessToken,
   getCustomerExperienceConfig,
+  getCustomerExperienceConfigAsync,
   getDealVideoFileInfo,
   getMonthlyUsageSnapshot,
   getPublicDealPayload,
   getSalonConciergeState,
+  handleCustomerWhatsAppAction,
   hydrateConciergeStoreFromKv,
   listSalonDeals,
   listSalonsForAgent,
+  processWhatsAppWebhook,
+  recordMetaMessageSent,
   removeChairLock,
   removeStylistLeave,
   rescheduleAppointmentByOwner,
@@ -37,6 +43,7 @@ import {
   runWinBackCron,
   sanitizeClientLang,
   saveFirstTimeClientProfile,
+  saveFirstTimeClientProfileAsync,
   setCounterSleepState,
   setSalonBillingStatus,
   settleBridalBookingBalance,
@@ -64,7 +71,6 @@ import {
   hydrateSecurityStoreFromKv,
   inspectAgentInviteToken,
   isJwtSecretConfigured,
-  maskPhoneNumber,
   issueOwnerLoginChallenge,
   parseCookieHeader,
   recordFounderPinFailure,
@@ -75,11 +81,9 @@ import {
   requireSalonTenantAccess,
   requireWebhookSecret,
   rotateAllSessions,
-  normalizePhoneE164,
   sanitizePhone,
   sanitizePlainText,
   setCustomerBrowserCookie,
-  signCustomerRecognizeToken,
   setSessionCookie,
   signSessionToken,
   verifyCustomerRecognizeToken,
@@ -92,11 +96,8 @@ import {
   assertProductionDatabaseReady,
   createPublicFlowSalonActor,
   derivePgActorFromAuthUser,
-  getPublicClientProfileFromPostgres,
-  listRecentPublicQrRegistrationsFromPostgres,
-  listSalonBookingsFromPostgres,
+  syncSalonServicesInPostgres,
   syncSalonStylistsInPostgres,
-  upsertPublicClientProfileInPostgres,
 } from './postgresRepo.js';
 import {
   resolveTargetLocale,
@@ -845,16 +846,20 @@ export function createApiApp(port = 3000): express.Express {
         },
         derivePgActorFromAuthUser(reg.user, { targetSalonId: newSalonId })
       );
+      const onboardingActor = derivePgActorFromAuthUser(reg.user, { targetSalonId: newSalonId });
       if (barbers.length > 0) {
         syncSalonBarbers(newSalonId, barbers);
-        await syncSalonStylistsInPostgres(
-          newSalonId,
-          barbers,
-          derivePgActorFromAuthUser(reg.user, { targetSalonId: newSalonId })
-        );
+        await syncSalonStylistsInPostgres(newSalonId, barbers, onboardingActor);
       }
 
       const finalState = getSalonConciergeState(newSalonId);
+      if (Array.isArray(finalState.settings.enabledServices) && finalState.settings.enabledServices.length > 0) {
+        await syncSalonServicesInPostgres(
+          newSalonId,
+          finalState.settings.enabledServices,
+          onboardingActor
+        );
+      }
       const token = signSessionToken(reg.user);
       setSessionCookie(res, token, req);
 
@@ -1448,72 +1453,6 @@ export function createApiApp(port = 3000): express.Express {
   // WHATSAPP CONCIERGE & RETENTION AUTOMATION ENDPOINTS (TENANT-ISOLATED)
   // ===========================================================================
   app.get(
-    '/api/salons/:salonId/bookings',
-    requireAuth,
-    requireSalonTenantAccess(true),
-    async (req: AuthenticatedRequest, res) => {
-      try {
-        const { salonId } = req.params;
-        const actor = derivePgActorFromAuthUser(req.authUser!, { targetSalonId: salonId });
-        const result = await listSalonBookingsFromPostgres(salonId, actor);
-        if (!result) {
-          return res.status(503).json({
-            ok: false,
-            error: 'Persistent booking storage is unavailable. Salon bookings cannot be loaded.',
-          });
-        }
-        return res.json({ ok: true, ...result });
-      } catch (err) {
-        if (err instanceof PgContextError) {
-          return res.status(403).json({ ok: false, error: err.message });
-        }
-        console.error('Failed to load authoritative salon bookings:', err);
-        return res.status(503).json({ ok: false, error: 'Could not load salon bookings from persistent storage.' });
-      }
-    }
-  );
-
-  app.get(
-    '/api/salons/:salonId/qr-registrations',
-    requireAuth,
-    requireSalonTenantAccess(true),
-    async (req: AuthenticatedRequest, res) => {
-      try {
-        const { salonId } = req.params;
-        const actor = derivePgActorFromAuthUser(req.authUser!, { targetSalonId: salonId });
-        const result = await listRecentPublicQrRegistrationsFromPostgres(salonId, actor);
-        if (!result) {
-          return res.status(503).json({
-            ok: false,
-            error: 'Persistent customer storage is unavailable. QR registrations cannot be loaded.',
-          });
-        }
-        if (!result.publicCode) {
-          return res.status(503).json({ ok: false, error: 'This salon does not have an active public booking code.' });
-        }
-        const registrations = result.registrations.map((client) => {
-          const token = signCustomerRecognizeToken({
-            salonId,
-            publicCode: result.publicCode,
-            clientId: client.id,
-          });
-          return {
-            ...client,
-            personalReturningShareUrl: `/s/${encodeURIComponent(result.publicCode)}?c=${encodeURIComponent(token)}`,
-          };
-        });
-        return res.json({ ok: true, registrations });
-      } catch (err) {
-        if (err instanceof PgContextError) {
-          return res.status(403).json({ ok: false, error: err.message });
-        }
-        console.error('Failed to load recent public QR registrations:', err);
-        return res.status(503).json({ ok: false, error: 'Could not load recent QR registrations.' });
-      }
-    }
-  );
-
-  app.get(
     '/api/salons/:salonId/concierge-state',
     requireAuth,
     requireSalonTenantAccess(true),
@@ -1633,7 +1572,7 @@ export function createApiApp(port = 3000): express.Express {
     }
   );
 
-  // Legacy WhatsApp gateway integrations are retired; public customer booking is browser-first.
+  // Unofficial third-party WhatsApp gateway webhook removed. Only official Meta Cloud API (/api/whatsapp/meta-webhook) is supported when enabled as an optional paid add-on.
 
   // External Cron Trigger: Protected by x-workcraft-webhook-secret
   app.post('/api/salons/:salonId/cron/run', requireWebhookSecret, (req, res) => {
@@ -1679,12 +1618,36 @@ export function createApiApp(port = 3000): express.Express {
   });
 
   // Authenticated In-App Concierge Simulator & Manual Cron Proxy (zero webhook secret in browser JS)
-  // Retired WhatsApp webhook simulator. Booking events are now surfaced from the PostgreSQL booking ledger.
-  app.post('/api/salons/:salonId/concierge/simulate', requireAuth, requireSalonTenantAccess(false), (_req, res) => {
-    return res.status(410).json({
-      error: 'WhatsApp simulation is retired. Use the browser booking and in-dashboard booking queue.',
-    });
-  });
+  app.post(
+    '/api/salons/:salonId/concierge/simulate',
+    requireAuth,
+    requireSalonTenantAccess(false),
+    (req, res) => {
+      try {
+        const { salonId } = req.params;
+        const { fromPhone, messageText, clientName, appointmentIdForReview, forceLanguagePrompt } =
+          req.body || {};
+        if (!fromPhone || typeof messageText !== 'string') {
+          return res.status(400).json({ error: 'fromPhone and messageText are required.' });
+        }
+        const outcome = processWhatsAppWebhook({
+          salonId,
+          fromPhone: sanitizePlainText(String(fromPhone), 24),
+          messageText: sanitizePlainText(messageText, 500),
+          clientName: typeof clientName === 'string' ? sanitizePlainText(clientName, 80) : undefined,
+          appointmentIdForReview:
+            typeof appointmentIdForReview === 'string'
+              ? sanitizePlainText(appointmentIdForReview, 60)
+              : undefined,
+          forceLanguagePrompt: Boolean(forceLanguagePrompt),
+        });
+        return res.json(outcome);
+      } catch (err) {
+        console.error('Authenticated concierge simulation error:', err);
+        return res.status(500).json({ error: 'Simulation failed.' });
+      }
+    }
+  );
 
   // ===========================================================================
   // WEB-FIRST PUBLIC CUSTOMER BOOKING, RETURNING TOKEN/COOKIE, DEALS & /b/:token
@@ -1721,38 +1684,7 @@ export function createApiApp(port = 3000): express.Express {
       const lang: ClientPreferredLang | undefined = rawLang
         ? sanitizeClientLang(rawLang)
         : undefined;
-      const config = getCustomerExperienceConfig(salonId, activeToken, lang);
-
-      // The signed returning token is durable, but serverless /tmp and optional
-      // KV storage are not a reliable source of customer profile state. Restore
-      // the profile from the same tenant's PostgreSQL row on every returning visit.
-      if (activeToken) {
-        const claims = verifyCustomerRecognizeToken(activeToken, salonId);
-        if (claims?.clientId) {
-          const persistedProfile = await getPublicClientProfileFromPostgres({
-            salonId,
-            publicCode: salonCode,
-            clientId: claims.clientId,
-          });
-          if (persistedProfile) {
-            const preferredLanguage = sanitizeClientLang(persistedProfile.preferredLang);
-            config.returningClient = {
-              clientId: persistedProfile.id,
-              clientName: persistedProfile.name,
-              maskedPhone: maskPhoneNumber(persistedProfile.phoneE164),
-              preferredLanguage,
-              totalVisits: persistedProfile.totalVisits,
-              lastServiceIds: persistedProfile.lastServiceIds,
-              lastBarberName: persistedProfile.lastStylistName,
-              marketingOptIn: persistedProfile.marketingOptedIn,
-            };
-            if (config.availableLanguages.some((choice) => choice.lang === preferredLanguage)) {
-              config.defaultLanguage = preferredLanguage;
-            }
-          }
-        }
-      }
-
+      const config = await getCustomerExperienceConfigAsync(salonId, activeToken, lang);
       return res.json(config);
     } catch (err) {
       console.error('Customer experience config error:', err);
@@ -1760,7 +1692,7 @@ export function createApiApp(port = 3000): express.Express {
     }
   });
 
-  // First-time QR onboarding: saves Name + Phone, sets HttpOnly cookie & returns a signed browser share link
+  // First-time QR onboarding: saves Name + Phone, sets HttpOnly cookie & returns signed WhatsApp share link
   app.post('/api/public/salons/:salonCode/client-profile', async (req, res) => {
     try {
       const ipKey = extractClientIpKey(req.header('x-forwarded-for'), req.ip);
@@ -1770,41 +1702,19 @@ export function createApiApp(port = 3000): express.Express {
       }
 
       const salonCode = sanitizePlainText(req.params.salonCode, 60);
-      const salonId = await resolveSalonIdByPublicCodeAsync(salonCode);
-      if (!salonId) {
-        return res.status(404).json({ ok: false, error: 'Salon booking link not found.' });
-      }
+      await resolveSalonIdByPublicCodeAsync(salonCode);
       const body = req.body || {};
-      const clientName = sanitizePlainText(body.name, 80);
-      const phoneE164 = normalizePhoneE164(body.phone);
       const preferredLanguage: ClientPreferredLang | undefined =
         typeof body.preferredLanguage === 'string'
           ? sanitizeClientLang(body.preferredLanguage)
           : undefined;
-      if (clientName.length < 2) {
-        return res.status(400).json({ ok: false, error: 'Please enter your complete full name.' });
-      }
-      if (!phoneE164) {
-        return res.status(400).json({ ok: false, error: 'Enter a valid international mobile number including country code, for example +92 300 1234567.' });
-      }
 
-      // Persist the customer identity immediately; the tenant-scoped unique
-      // (salon_id, phone_e164) key makes repeated profile saves idempotent.
-      const persistedClientId = await upsertPublicClientProfileInPostgres({
-        salonId,
-        publicCode: salonCode,
-        clientName,
-        phoneE164,
-        preferredLang: preferredLanguage || 'en',
-      });
-
-      const saved = saveFirstTimeClientProfile(salonCode, {
-        name: clientName,
-        phone: phoneE164,
+      const saved = await saveFirstTimeClientProfileAsync(salonCode, {
+        name: String(body.name || ''),
+        phone: String(body.phone || ''),
+        countryCode: typeof body.countryCode === 'string' ? body.countryCode : undefined,
         preferredLanguage,
         marketingOptIn: Boolean(body.marketingOptIn),
-        persistedClientId,
-        resolvedSalonId: salonId,
       });
       if (!saved.ok) {
         return res.status(saved.statusCode).json({ ok: false, error: saved.error });
@@ -1816,6 +1726,7 @@ export function createApiApp(port = 3000): express.Express {
         personalReturningShareUrl: saved.personalReturningShareUrl,
         availableLanguages: saved.availableLanguages,
         returningClient: saved.returningClient,
+        whatsappLinkAutoSent: saved.whatsappLinkAutoSent,
       });
     } catch (err) {
       console.error('Save first-time client profile error:', err);
@@ -1823,11 +1734,48 @@ export function createApiApp(port = 3000): express.Express {
     }
   });
 
-  // Retired legacy WhatsApp concierge action endpoint. Customer interaction now stays in the browser.
-  app.post('/api/public/salons/:salonCode/customer-message', (_req, res) => {
-    return res.status(410).json({
-      error: 'This messaging endpoint has been retired. Use the salon browser booking and booking-management pages.',
-    });
+  app.post('/api/public/salons/:salonCode/customer-message', async (req, res) => {
+    try {
+      const ipKey = extractClientIpKey(req.header('x-forwarded-for'), req.ip);
+      const rl = await enforceRateLimit(`pub:msg:${ipKey}`, 60, 60);
+      if (!rl.allowed) {
+        return res.status(429).json({ error: 'Too many requests. Please wait a moment.' });
+      }
+
+      const salonCode = sanitizePlainText(req.params.salonCode, 60);
+      const salonId = await resolveSalonIdByPublicCodeAsync(salonCode);
+      if (!salonId) {
+        return res.status(404).json({ error: 'Salon booking link not found.' });
+      }
+
+      const body = req.body || {};
+      const preferredLang: ClientPreferredLang | undefined =
+        typeof body.preferredLang === 'string'
+          ? sanitizeClientLang(body.preferredLang)
+          : undefined;
+      const actionId =
+        body.actionId === 'WELCOME' ||
+        body.actionId === 'BOOK_APPOINTMENT' ||
+        body.actionId === 'SERVICES_PRICES' ||
+        body.actionId === 'HOURS_LOCATION' ||
+        body.actionId === 'CURRENT_DEALS'
+          ? body.actionId
+          : undefined;
+
+      const outcome = handleCustomerWhatsAppAction({
+        salonId,
+        fromPhone: typeof body.fromPhone === 'string' ? body.fromPhone : undefined,
+        messageText: typeof body.messageText === 'string' ? body.messageText : 'Hi',
+        actionId,
+        preferredLang,
+        clientName: typeof body.clientName === 'string' ? body.clientName : undefined,
+        isDemo: body.isDemo !== false,
+      });
+      return res.json(outcome);
+    } catch (err) {
+      console.error('Customer message handler error:', err);
+      return res.status(500).json({ error: 'Failed to handle customer message.' });
+    }
   });
 
   app.get('/api/public/salons/:salonCode/availability', async (req, res) => {
@@ -2100,12 +2048,108 @@ export function createApiApp(port = 3000): express.Express {
     }
   );
 
-  // Retired Meta WhatsApp webhook. Customer bookings and owner updates are browser-first.
-  app.get('/api/whatsapp/meta-webhook', (_req, res) => {
-    return res.status(410).json({ error: 'WhatsApp webhook integration has been retired.' });
+  // Optional Paid Add-On: Official Meta WhatsApp Cloud API Webhook (strictly disabled unless salon enables add-on + matches phone_number_id)
+  app.get('/api/whatsapp/meta-webhook', (req, res) => {
+    const mode = req.query['hub.mode'];
+    const token = req.query['hub.verify_token'];
+    const challenge = req.query['hub.challenge'];
+    const expectedToken = (process.env.WHATSAPP_VERIFY_TOKEN || '').trim();
+    if (mode === 'subscribe' && expectedToken && token === expectedToken) {
+      return res.status(200).send(String(challenge || ''));
+    }
+    return res.status(403).json({
+      error: 'Meta WhatsApp webhook verification token mismatch or WHATSAPP_VERIFY_TOKEN not configured.',
+    });
   });
-  app.post('/api/whatsapp/meta-webhook', (_req, res) => {
-    return res.status(410).json({ error: 'WhatsApp webhook integration has been retired.' });
+
+  app.post('/api/whatsapp/meta-webhook', async (req, res) => {
+    const appSecret = (process.env.WHATSAPP_APP_SECRET || '').trim();
+    if (appSecret) {
+      const sigHeader = req.header('x-hub-signature-256') || '';
+      const rawBody = (req as express.Request & { rawBody?: Buffer }).rawBody;
+      if (!rawBody || !sigHeader.startsWith('sha256=')) {
+        return res.status(401).json({ error: 'Missing Meta webhook signature.' });
+      }
+      const expectedSig =
+        'sha256=' + crypto.createHmac('sha256', appSecret).update(rawBody).digest('hex');
+      if (sigHeader !== expectedSig) {
+        return res.status(401).json({ error: 'Invalid Meta webhook signature.' });
+      }
+    }
+
+    try {
+      const entry = req.body?.entry?.[0]?.changes?.[0]?.value;
+      const msg = entry?.messages?.[0];
+      const contact = entry?.contacts?.[0];
+      if (!msg) {
+        return res.status(200).json({ ok: true, ignored: true });
+      }
+      const inboundPhoneNumberId = String(entry?.metadata?.phone_number_id || '').trim();
+      const matchedSalonId = findSalonIdByMetaPhoneNumberId(inboundPhoneNumberId);
+      if (!matchedSalonId) {
+        return res.status(200).json({
+          ok: true,
+          ignored: true,
+          reason: 'whatsapp_addon_disabled_or_unmapped_phone_number_id',
+        });
+      }
+
+      const fromPhone = String(msg.from || '');
+      const textBody =
+        msg.text?.body ||
+        msg.interactive?.button_reply?.id ||
+        msg.interactive?.list_reply?.id ||
+        'Hi';
+      const outcome = processWhatsAppWebhook({
+        salonId: matchedSalonId,
+        fromPhone,
+        messageText: String(textBody),
+        clientName: contact?.profile?.name,
+      });
+
+      const accessToken = (process.env.WHATSAPP_ACCESS_TOKEN || '').trim();
+      const phoneNumberId =
+        inboundPhoneNumberId || (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
+      let sentViaMeta = false;
+      let metaCapBlocked = false;
+      if (accessToken && phoneNumberId && fromPhone) {
+        const capCheck = canSendMetaMessage(matchedSalonId);
+        if (!capCheck.allowed) {
+          metaCapBlocked = true;
+        } else {
+          const metaRes = await fetch(
+            `https://graph.facebook.com/v20.0/${encodeURIComponent(phoneNumberId)}/messages`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                messaging_product: 'whatsapp',
+                to: fromPhone,
+                type: 'text',
+                text: { body: outcome.replyText },
+              }),
+            }
+          );
+          sentViaMeta = metaRes.ok;
+          if (sentViaMeta) {
+            recordMetaMessageSent(matchedSalonId);
+          }
+        }
+      }
+
+      return res.status(200).json({
+        ok: true,
+        sentViaMeta,
+        ...(metaCapBlocked ? { reason: 'meta_monthly_cap_1000_reached' } : {}),
+        routedAction: outcome.routedAction,
+      });
+    } catch (err) {
+      console.error('Meta WhatsApp webhook processing error:', err);
+      return res.status(200).json({ ok: false });
+    }
   });
 
   // Salon Owner Monthly Usage Meter, Stylist Leaves & Booking Status Mutations
