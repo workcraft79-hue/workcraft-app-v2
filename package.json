@@ -9,6 +9,7 @@
     "start": "node --import tsx server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
+    "seed:staging": "node scripts/seed-staging-salon.mjs",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
