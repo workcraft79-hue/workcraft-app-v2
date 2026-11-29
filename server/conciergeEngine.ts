@@ -55,6 +55,7 @@ import {
   fetchAvailabilitySnapshotFromPostgres,
   fetchPublicClientByIdFromPostgres,
   fetchPublicSalonConfigSnapshotFromPostgres,
+  fetchRecentPublicQrRegistrationsFromPostgres,
   findSalonByPublicCodeInPostgres,
   getBookingByAccessTokenFromPostgres,
   isPostgresConfigured,
@@ -6059,6 +6060,60 @@ function evaluateAvailabilityFromSnapshot(input: {
     slots,
     barbers,
   };
+}
+
+export interface RecentPublicQrRegistration {
+  id: string;
+  name: string;
+  phone: string;
+  registeredAt: string;
+  personalReturningShareUrl: string;
+}
+
+export async function getRecentPublicQrRegistrationsAsync(
+  salonId: string,
+  actor: PgActorContext
+): Promise<RecentPublicQrRegistration[]> {
+  const normalizedActor = validatePgActorContext(actor);
+  if (normalizedActor.role !== 'FOUNDER' && normalizedActor.role !== 'SALON_OWNER') {
+    throw new PgContextError(
+      'PRIVILEGE_ESCALATION',
+      'Only a founder or salon owner may read public QR registrations.'
+    );
+  }
+  if (normalizedActor.role === 'SALON_OWNER' && normalizedActor.salonId !== salonId) {
+    throw new PgContextError(
+      'FORBIDDEN_TENANT',
+      'A salon owner cannot read QR registrations for another salon.'
+    );
+  }
+  if (!isPostgresConfigured()) {
+    throw new BookingLifecycleError(
+      503,
+      'Recent QR registrations require the salon database.'
+    );
+  }
+
+  const snapshot = await fetchPublicSalonConfigSnapshotFromPostgres(salonId);
+  if (!snapshot?.publicCode) {
+    throw new BookingLifecycleError(
+      503,
+      'The salon public booking identity could not be verified.'
+    );
+  }
+
+  const rows = await fetchRecentPublicQrRegistrationsFromPostgres(salonId, normalizedActor);
+  return rows.map((row) => {
+    const cookieToken = signCustomerRecognizeToken({
+      salonId,
+      publicCode: snapshot.publicCode,
+      clientId: row.id,
+    });
+    return {
+      ...row,
+      personalReturningShareUrl: `/s/${encodeURIComponent(snapshot.publicCode)}?c=${encodeURIComponent(cookieToken)}`,
+    };
+  });
 }
 
 export async function getAvailableSlotsAndBarbers(input: {
