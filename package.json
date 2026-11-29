@@ -11,7 +11,7 @@
     "clean": "rm -rf dist server.js",
     "seed:staging": "node scripts/seed-staging-salon.mjs",
     "lint": "tsc --noEmit",
-    "test": "tsx --test tests/*.test.ts"
+    "test": "node scripts/clean-test-state.mjs && tsx --test tests/*.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.3.0",
