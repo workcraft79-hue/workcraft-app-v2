@@ -628,20 +628,123 @@ export function sanitizePhone(value: unknown, maxLength = 24): string {
   return value.replace(/[^\d+\-\s()]/g, '').trim().slice(0, maxLength);
 }
 
-/** Canonicalize an explicitly international phone number; local/national-only input is rejected. */
-export function normalizePhoneE164(value: unknown): string {
-  if (typeof value !== 'string') return '';
-  const raw = value.trim();
-  if (!raw || !/^\+[\d\s().-]+$/.test(raw)) return '';
-  const canonical = `+${raw.slice(1).replace(/\D/g, '')}`;
-  if (!/^\+[1-9]\d{7,14}$/.test(canonical)) return '';
-  // Pakistan mobile numbers must omit the domestic trunk zero after +92.
-  if (canonical.startsWith('+92') && canonical[3] === '0') return '';
-  return canonical;
-}
-
 export function normalizePhoneDigits(phone: string): string {
   return phone.replace(/\D/g, '');
+}
+
+// Sorted longest-first so +971 matches before +9 / +97, +44 before +4, etc.
+const KNOWN_DIAL_CODES = [
+  '971', '974', '973', '968', '966', '965', '962', '961', '880',
+  '92', '91', '90', '86', '81', '65', '63', '62', '61', '60',
+  '49', '44', '39', '34', '33', '27', '20', '7', '1',
+] as const;
+
+export type NormalizedE164Result =
+  | {
+      ok: true;
+      e164: string;
+      countryDial: string;
+      nationalNumber: string;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+export function normalizePhoneToE164(
+  value: unknown,
+  countryCodeHint?: unknown
+): NormalizedE164Result {
+  const rawInput = typeof value === 'string' ? value.trim() : '';
+  const rawDialHint = typeof countryCodeHint === 'string' ? countryCodeHint.trim() : '';
+
+  if (!rawInput && !rawDialHint) {
+    return {
+      ok: false,
+      error: 'Please select your country code and enter a valid WhatsApp number.',
+    };
+  }
+
+  let compact = rawInput.replace(/[\s\-().]/g, '');
+  if (compact.startsWith('00')) {
+    compact = `+${compact.slice(2)}`;
+  }
+
+  if (rawDialHint && !compact.startsWith('+')) {
+    const cleanDialDigits = rawDialHint.replace(/\D/g, '');
+    if (!cleanDialDigits || cleanDialDigits.startsWith('0') || cleanDialDigits.length > 4) {
+      return {
+        ok: false,
+        error: 'Please select a valid country code (e.g. +971, +92, +44).',
+      };
+    }
+    const localDigits = compact.replace(/\D/g, '').replace(/^0+/, '');
+    if (!localDigits) {
+      return {
+        ok: false,
+        error: 'Please enter your mobile number after the country code.',
+      };
+    }
+    compact = `+${cleanDialDigits}${localDigits}`;
+  }
+
+  if (!compact.startsWith('+')) {
+    return {
+      ok: false,
+      error: 'Country code is required (e.g. +971 50 123 4567).',
+    };
+  }
+
+  let digits = compact.slice(1).replace(/\D/g, '');
+  let matchedDial = '';
+
+  if (rawDialHint) {
+    const hintDigits = rawDialHint.replace(/\D/g, '');
+    if (hintDigits && digits.startsWith(hintDigits)) {
+      matchedDial = hintDigits;
+    }
+  }
+  if (!matchedDial) {
+    matchedDial = KNOWN_DIAL_CODES.find((code) => digits.startsWith(code)) || '';
+  }
+
+  if (matchedDial) {
+    let national = digits.slice(matchedDial.length);
+    // Strip redundant trunk 0 right after country code (e.g. +971050... -> +97150...)
+    if (national.startsWith('0')) {
+      national = national.replace(/^0+/, '');
+    }
+    digits = `${matchedDial}${national}`;
+  }
+
+  if (!/^[1-9]\d{7,14}$/.test(digits)) {
+    return {
+      ok: false,
+      error: 'Please enter a valid international WhatsApp number with country code (8–15 digits).',
+    };
+  }
+
+  const countryDial = matchedDial || digits.slice(0, Math.min(3, digits.length - 6));
+  const nationalNumber = matchedDial ? digits.slice(matchedDial.length) : digits.slice(countryDial.length);
+  if (nationalNumber.length < 6) {
+    return {
+      ok: false,
+      error: 'Please enter your complete mobile number after the country code.',
+    };
+  }
+
+  return {
+    ok: true,
+    e164: `+${digits}`,
+    countryDial: `+${countryDial}`,
+    nationalNumber,
+  };
+}
+
+export function canonicalPhoneKey(phone: string): string {
+  const res = normalizePhoneToE164(phone);
+  if (res.ok) return res.e164;
+  return (phone || '').replace(/[\s\-().]/g, '');
 }
 
 export function maskPhoneNumber(phone: string): string {
