@@ -739,6 +739,12 @@ export function normalizePhoneToE164(
       error: 'Please enter your complete mobile number after the country code.',
     };
   }
+  if (matchedDial === '92' && !/^3\d{9}$/.test(nationalNumber)) {
+    return {
+      ok: false,
+      error: 'Please enter a valid Pakistani mobile number after +92.',
+    };
+  }
 
   return {
     ok: true,

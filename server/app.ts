@@ -1820,6 +1820,13 @@ export function createApiApp(port = 3000): express.Express {
       const serviceIds = serviceIdsRaw
         ? serviceIdsRaw.split(',').map((s) => sanitizePlainText(s, 60)).filter(Boolean)
         : undefined;
+      if (!serviceIds?.length) {
+        return res.status(400).json({
+          ok: false,
+          code: 'VALIDATION_ERROR',
+          error: 'Select at least one active service to check available times.',
+        });
+      }
       const isDemo = req.query.isDemo === 'true' || req.query.isDemo === '1';
       const demoBusyBarber =
         isDemo && typeof req.query.demoBusyBarber === 'string'

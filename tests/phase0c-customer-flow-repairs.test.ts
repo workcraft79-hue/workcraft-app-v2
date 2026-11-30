@@ -657,6 +657,18 @@ test('Query 1 & 2: normalizePhoneToE164 rejects local numbers without country co
     assert.equal(uaeFromSplit.e164, '+971501234567');
     assert.equal(canonicalPhoneKey(uaeFromTrunkZero.e164), canonicalPhoneKey(uaeCanonical.e164));
   }
+
+  const pakistanLocal = normalizePhoneToE164('0300 1234567', '+92');
+  const pakistanInternationalTrunk = normalizePhoneToE164('+92 0300 1234567');
+  const invalidPakistanMobile = normalizePhoneToE164('+92 200 1234567');
+
+  assert.equal(pakistanLocal.ok, true);
+  assert.equal(pakistanInternationalTrunk.ok, true);
+  if (pakistanLocal.ok && pakistanInternationalTrunk.ok) {
+    assert.equal(pakistanLocal.e164, '+923001234567');
+    assert.equal(pakistanInternationalTrunk.e164, '+923001234567');
+  }
+  assert.equal(invalidPakistanMobile.ok, false);
 });
 
 test('Query 1 & 5: client-profile enforces E.164 country code, deduplicates in Postgres, and customer-experience hydrates ?c= from DB', async () => {
@@ -761,7 +773,138 @@ test('Query 1 & 5: client-profile enforces E.164 country code, deduplicates in P
   }
 });
 
-test('Query 4 & 5: partial/empty operating_hours in DB still yield open slots, and owner service edits sync to Postgres', async () => {
+test('Returning customer lookup fails closed when PostgreSQL is unavailable', async () => {
+  const mock = createRepairMockPgPool({
+    salons: [buildSevenCutsMockSalon()],
+    stylists: [
+      {
+        id: '00000000-0000-4000-9000-000000000001',
+        salon_id: '1',
+        name: 'Master Aslam',
+        chair_label: 'Chair 1',
+        active: true,
+      },
+    ],
+  });
+  setPgPoolOverrideForTests(mock.pool);
+
+  const saved = await saveFirstTimeClientProfileAsync('wc_7k9m2p4x8q2a', {
+    name: 'Omar Tariq',
+    countryCode: '+92',
+    phone: '0300 1234567',
+    preferredLanguage: 'en',
+  });
+  assert.equal(saved.ok, true);
+  if (!saved.ok) {
+    setPgPoolOverrideForTests(null);
+    return;
+  }
+
+  const token = new URL(`http://localhost${saved.personalReturningShareUrl}`).searchParams.get('c');
+  assert.ok(token);
+  const failingClientLookupPool = {
+    async connect() {
+      const inner = await mock.pool.connect();
+      return {
+        async query(text: string, params?: unknown[]) {
+          if (text.includes('FROM clients') && text.includes('WHERE salon_id = $1 AND id = $2')) {
+            throw new Error('simulated PostgreSQL returning-customer lookup failure');
+          }
+          return inner.query(text, params);
+        },
+        release() {
+          inner.release();
+        },
+      } as unknown as PoolClient;
+    },
+    async query(text: string, params?: unknown[]) {
+      if (text.includes('FROM clients') && text.includes('WHERE salon_id = $1 AND id = $2')) {
+        throw new Error('simulated PostgreSQL returning-customer lookup failure');
+      }
+      return mock.pool.query(text, params);
+    },
+    async end() {},
+  } as unknown as Pool;
+
+  setPgPoolOverrideForTests(failingClientLookupPool);
+  const srv = await startTestServer();
+  try {
+    const response = await fetch(
+      `${srv.baseUrl}/api/public/salons/wc_7k9m2p4x8q2a/customer-experience?c=${encodeURIComponent(token!)}`
+    );
+    assert.equal(response.status, 503);
+    const body = (await response.json()) as { ok?: boolean; code?: string };
+    assert.equal(body.code, 'DB_UNAVAILABLE');
+  } finally {
+    await srv.close();
+    setPgPoolOverrideForTests(null);
+  }
+});
+
+test('Public customer phone deduplication and returning tokens remain salon-scoped', async () => {
+  const secondSalon = buildSevenCutsMockSalon({
+    id: '2',
+    public_code: 'wc_other42',
+    salon_name: 'Other Salon',
+  });
+  const mock = createRepairMockPgPool({
+    salons: [buildSevenCutsMockSalon(), secondSalon],
+    stylists: [
+      {
+        id: '00000000-0000-4000-9000-000000000001',
+        salon_id: '1',
+        name: 'Master Aslam',
+        chair_label: 'Chair 1',
+        active: true,
+      },
+      {
+        id: '00000000-0000-4000-9000-000000000002',
+        salon_id: '2',
+        name: 'Other Barber',
+        chair_label: 'Chair 1',
+        active: true,
+      },
+    ],
+  });
+  setPgPoolOverrideForTests(mock.pool);
+  try {
+    const first = await saveFirstTimeClientProfileAsync('wc_7k9m2p4x8q2a', {
+      name: 'Ayesha Khan',
+      countryCode: '+92',
+      phone: '0300 1234567',
+    });
+    if (!first.ok) throw new Error('First salon registration failed unexpectedly.');
+
+    const duplicate = await saveFirstTimeClientProfileAsync('wc_7k9m2p4x8q2a', {
+      name: 'Ayesha Khan',
+      countryCode: '+92',
+      phone: '+92 300 1234567',
+    });
+    if (!duplicate.ok) throw new Error('Duplicate salon registration failed unexpectedly.');
+    assert.equal(duplicate.returningClient.clientId, first.returningClient.clientId);
+    assert.equal(mock.state.clients.length, 1);
+
+    const otherSalonClient = await saveFirstTimeClientProfileAsync('wc_other42', {
+      name: 'Ayesha Khan',
+      countryCode: '+92',
+      phone: '0300 1234567',
+    });
+    if (!otherSalonClient.ok) throw new Error('Other salon registration failed unexpectedly.');
+    assert.notEqual(otherSalonClient.returningClient.clientId, first.returningClient.clientId);
+    assert.equal(mock.state.clients.length, 2);
+
+    const token = new URL(`http://localhost${first.personalReturningShareUrl}`).searchParams.get('c');
+    assert.ok(token);
+    const cx = await getCustomerExperienceConfigAsync('2', token!);
+    assert.equal(cx.salonName, 'Other Salon');
+    assert.equal(cx.returningClient, null);
+    assert.deepEqual(cx.barbers, ['Other Barber']);
+  } finally {
+    setPgPoolOverrideForTests(null);
+  }
+});
+
+test('Incomplete PostgreSQL operating hours fail closed while owner service edits sync', async () => {
   const mock = createRepairMockPgPool({
     salons: [
       {
@@ -820,20 +963,74 @@ test('Query 4 & 5: partial/empty operating_hours in DB still yield open slots, a
 
     // Public customer config hydrates service & merged operating_hours
     const cfg = await getCustomerExperienceConfigAsync('1');
-    assert.equal(cfg.operatingHours.monThuOpen, '11:00 AM');
     assert.equal(cfg.services[0].name, 'Signature Beard & Trim');
     assert.equal(cfg.services[0].durationMins, 40);
 
-    // Availability on a future Monday does NOT collapse to closed/empty despite partial DB operating_hours
+    // Missing PostgreSQL hours must not be replaced with seeded local defaults.
     const avail = await getAvailableSlotsAndBarbers({
       salonId: '1',
       date: '2026-12-07',
       durationMins: 40,
+      serviceIds: [mock.state.services[0].id],
       actor: createPublicFlowSalonActor('1'),
     });
-    assert.equal(avail.isOpen, true);
-    assert.ok(avail.slots.length > 0);
+    assert.equal(avail.isOpen, false);
+    assert.deepEqual(avail.slots, []);
+    assert.equal(
+      avail.closedReason,
+      'Salon opening hours are not configured for this date.'
+    );
   } finally {
+    setPgPoolOverrideForTests(null);
+  }
+});
+
+test('Public availability requires an active selected service', async () => {
+  const mock = createRepairMockPgPool({
+    salons: [buildSevenCutsMockSalon()],
+    stylists: [
+      {
+        id: '00000000-0000-4000-9000-000000000001',
+        salon_id: '1',
+        name: 'Master Aslam',
+        chair_label: 'Chair 1',
+        active: true,
+      },
+    ],
+    services: [
+      {
+        id: 'pg-service-1',
+        salon_id: '1',
+        name: 'Haircut',
+        price: 1000,
+        duration_mins: 30,
+        buffer_after_mins: 0,
+        active: true,
+        is_active: true,
+        translations: {},
+      },
+    ],
+  });
+  setPgPoolOverrideForTests(mock.pool);
+  const srv = await startTestServer();
+  try {
+    const url = `${srv.baseUrl}/api/public/salons/wc_7k9m2p4x8q2a/availability?date=2026-12-08&durationMins=10`;
+    const missingService = await fetch(url);
+    assert.equal(missingService.status, 400);
+
+    const unknownService = await fetch(`${url}&serviceIds=stale-service`);
+    assert.equal(unknownService.status, 400);
+
+    const validService = await fetch(`${url}&serviceIds=pg-service-1`);
+    assert.equal(validService.status, 200);
+    const availability = (await validService.json()) as {
+      totalDurationMins: number;
+      slots: Array<{ timeSlot: string; barbers: Array<{ available: boolean }> }>;
+    };
+    assert.equal(availability.totalDurationMins, 30);
+    assert.ok(availability.slots.some((slot) => slot.barbers.some((barber) => barber.available)));
+  } finally {
+    await srv.close();
     setPgPoolOverrideForTests(null);
   }
 });

@@ -1113,7 +1113,14 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
   }, [selectedServiceIds, selectedDate, selectedTimeSlot, selectedBarber]);
 
   useEffect(() => {
-    if (!selectedDate) return;
+    if (!selectedDate || selectedServiceIds.length === 0) {
+      setAvailability(null);
+      setAvailabilityError(null);
+      setSelectedTimeSlot('');
+      setSelectedBarber('');
+      setLoadingSlots(false);
+      return;
+    }
     let cancelled = false;
     setLoadingSlots(true);
     setAvailabilityError(null);
@@ -1922,7 +1929,9 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                       {loadingReschedSlots ? (
                         <p className="text-xs font-mono text-[#8B949E]">{copy.checkingSlots}</p>
                       ) : reschedAvailability && !reschedAvailability.isOpen ? (
-                        <p className="text-xs text-[#F87171]">{copy.closedOnDate}</p>
+                        <p className="text-xs text-[#F87171]">
+                          {reschedAvailability.closedReason || copy.closedOnDate}
+                        </p>
                       ) : !reschedAvailability || reschedAvailability.slots.length === 0 ? (
                         <p className="text-xs text-[#8B949E]">{copy.noSlotsForDate}</p>
                       ) : (
@@ -2705,9 +2714,13 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                           <span>{copy.retrySlotsBtn}</span>
                         </button>
                       </div>
+                    ) : selectedServiceIds.length === 0 ? (
+                      <div className="rounded-xl border border-[#30363D] bg-[#1F242D] p-3.5 text-xs text-[#8B949E]">
+                        {copy.errSelectService}
+                      </div>
                     ) : availability && !availability.isOpen ? (
                       <div className="rounded-xl border border-[#da3633] bg-[#4C1C1D] p-3.5 text-xs text-[#FCA5A5]">
-                        {copy.closedOnDate}
+                        {availability.closedReason || copy.closedOnDate}
                       </div>
                     ) : !availability || availability.slots.length === 0 ? (
                       <div className="rounded-xl border border-[#30363D] bg-[#1F242D] p-3.5 text-xs text-[#8B949E]">

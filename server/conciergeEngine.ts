@@ -89,6 +89,7 @@ export class DatabaseUnavailableError extends BookingLifecycleError {
     this.name = 'DatabaseUnavailableError';
   }
 }
+
 import {
   canonicalPhoneKey,
   clampInteger,
@@ -103,6 +104,17 @@ import {
   signCustomerRecognizeToken,
   verifyCustomerRecognizeToken,
 } from './security.js';
+
+async function fetchPersistedCustomerProfile(salonId: string, clientId: string) {
+  try {
+    return await fetchPublicClientByIdFromPostgres(salonId, clientId);
+  } catch (err) {
+    if (err instanceof PgContextError) throw err;
+    throw new DatabaseUnavailableError(
+      'Returning customer profile could not be verified from PostgreSQL. Please try again shortly.'
+    );
+  }
+}
 
 interface BookingAccessTokenRecord {
   bookingId: string;
@@ -5362,9 +5374,10 @@ export async function getCustomerExperienceConfigAsync(
     }
 
   if (clientToken) {
+    base.returningClient = null;
     const claims = verifyCustomerRecognizeToken(clientToken, salonId);
     if (claims?.clientId) {
-      const pgClient = await fetchPublicClientByIdFromPostgres(salonId, claims.clientId);
+      const pgClient = await fetchPersistedCustomerProfile(salonId, claims.clientId);
       if (pgClient) {
         const synced = upsertClientProfile(salonId, {
           forcedClientId: pgClient.id,
@@ -5890,6 +5903,31 @@ function doesBarberNameMatch(candidateName: string, targetName: string): boolean
   );
 }
 
+function hasConfiguredOperatingHoursForDate(
+  operatingHours: Record<string, unknown> | null,
+  dateStr: string
+): boolean {
+  if (!operatingHours) return false;
+  const parts = dateStr.split('-').map((part) => Number.parseInt(part, 10));
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return true;
+
+  const day = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2], 12)).getUTCDay();
+  const [openKey, closeKey, closedKey] =
+    day === 5
+      ? ['fridayOpen', 'fridayClose', 'fridayClosed']
+      : day === 0 || day === 6
+        ? ['satSunOpen', 'satSunClose', 'satSunClosed']
+        : ['monThuOpen', 'monThuClose', 'monThuClosed'];
+
+  if (operatingHours[closedKey] === true) return true;
+  const open = operatingHours[openKey];
+  const close = operatingHours[closeKey];
+  if (typeof open !== 'string' || typeof close !== 'string') return false;
+  const openMinutes = parseTimeSlotToMinutes(open);
+  const closeMinutes = parseTimeSlotToMinutes(close);
+  return openMinutes >= 0 && closeMinutes > openMinutes;
+}
+
 function evaluateAvailabilityFromSnapshot(input: {
   salonId: string;
   date: string;
@@ -5948,16 +5986,35 @@ function evaluateAvailabilityFromSnapshot(input: {
     return common;
   })();
 
+  const selectedServiceDurationMins = selectedServices.reduce(
+    (total, service) => total + clampInteger(service.durationMins, 10, 300, 40),
+    0
+  );
   const durationMins =
     input.exactDurationMins !== undefined
       ? clampInteger(input.exactDurationMins, 10, 480, 40)
-      : clampInteger(input.durationMins ?? 40, 10, 300, 40) + maxBufferMins;
+      : selectedServices.length > 0
+        ? clampInteger(selectedServiceDurationMins + maxBufferMins, 10, 480, 40)
+        : clampInteger(input.durationMins ?? 40, 10, 300, 40) + maxBufferMins;
 
   const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(input.date)
     ? input.date
     : getSalonLocalDateParts(tz).dateStr;
 
   const schedule = getScheduleForDate(hours, cleanDate);
+  if (snapshot && !hasConfiguredOperatingHoursForDate(snapshot.operatingHours, cleanDate)) {
+    return {
+      salonId: input.salonId,
+      publicCode: snapshot.publicCode || settings.publicCode,
+      date: cleanDate,
+      dayName: schedule.dayName,
+      isOpen: false,
+      closedReason: 'Salon opening hours are not configured for this date.',
+      totalDurationMins: durationMins,
+      slots: [],
+      barbers,
+    };
+  }
   if (!schedule.isOpen) {
     return {
       salonId: input.salonId,
@@ -6189,6 +6246,19 @@ export async function getAvailableSlotsAndBarbers(input: {
         'Availability snapshot is unavailable in PostgreSQL for this salon.'
       );
     }
+    if (input.serviceIds?.length) {
+      const activeServiceKeys = new Set(
+        snapshot.services
+          .filter((service) => service.active)
+          .flatMap((service) => [service.id, service.name])
+      );
+      if (input.serviceIds.some((serviceId) => !activeServiceKeys.has(serviceId))) {
+        throw new BookingLifecycleError(
+          400,
+          'Selected service is not currently active for this salon. Please refresh and try again.'
+        );
+      }
+    }
   } else if (process.env.NODE_ENV === 'production') {
     throw new DatabaseUnavailableError(
       'Database is not configured. Availability cannot be verified without persistent storage.'
@@ -6320,11 +6390,12 @@ export async function createCustomerFlowBooking(
     };
   }
 
-  let verifiedClient = input.verifiedClientId
-    ? store.clients.find((c) => c.salonId === salonId && c.id === input.verifiedClientId)
-    : undefined;
-  if (!verifiedClient && input.verifiedClientId && isPostgresConfigured()) {
-    const pgClient = await fetchPublicClientByIdFromPostgres(salonId, input.verifiedClientId);
+  let verifiedClient =
+    input.verifiedClientId && !isPostgresConfigured()
+      ? store.clients.find((c) => c.salonId === salonId && c.id === input.verifiedClientId)
+      : undefined;
+  if (input.verifiedClientId && isPostgresConfigured()) {
+    const pgClient = await fetchPersistedCustomerProfile(salonId, input.verifiedClientId);
     if (pgClient) {
       verifiedClient = upsertClientProfile(salonId, {
         forcedClientId: pgClient.id,

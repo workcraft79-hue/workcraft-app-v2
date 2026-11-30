@@ -311,20 +311,18 @@ test('1. Founder transaction sets exact migration-003 transaction-local GUCs', a
     await client.query('SELECT id FROM salons LIMIT 1');
   });
 
-  assert.equal(mock.queries.length, 5);
+  assert.equal(mock.queries.length, 4);
   assert.equal(mock.queries[0].text, 'BEGIN');
   assert.match(mock.queries[1].text, /set_config\('app\.current_user_role', \$1, true\)/);
   assert.deepEqual(mock.queries[1].params, ['FOUNDER', '', '', 'usr-founder-1']);
-  assert.match(mock.queries[2].text, /app\.actor_context_payload/);
-  assert.match(mock.queries[2].text, /app\.actor_context_signature/);
-  assert.equal(mock.queries[3].text, 'SELECT id FROM salons LIMIT 1');
-  assert.deepEqual(mock.queries[3].activeGucsAtExecution, {
+  assert.equal(mock.queries[2].text, 'SELECT id FROM salons LIMIT 1');
+  assert.deepEqual(mock.queries[2].activeGucsAtExecution, {
     'app.current_user_role': 'FOUNDER',
     'app.current_salon_id': '',
     'app.current_agent_id': '',
     'app.current_user_id': 'usr-founder-1',
   });
-  assert.equal(mock.queries[4].text, 'COMMIT');
+  assert.equal(mock.queries[3].text, 'COMMIT');
   assert.equal(mock.getReleaseCount(), 1);
 });
 

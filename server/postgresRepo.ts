@@ -2853,8 +2853,14 @@ export async function fetchPublicClientByIdFromPostgres(
   salonId: string,
   clientId: string
 ): Promise<PgClientVisitRecord | null> {
+  if (!salonId || !clientId) return null;
   const pool = getPgPool();
-  if (!pool || !salonId || !clientId) return null;
+  if (!pool) {
+    if (isPostgresConfigured()) {
+      throw new Error('PostgreSQL pool unavailable for public client lookup.');
+    }
+    return null;
+  }
 
   try {
     return await withPgTransaction(createPublicFlowSalonActor(salonId), async (client) => {
@@ -2899,8 +2905,8 @@ export async function fetchPublicClientByIdFromPostgres(
     });
   } catch (err) {
     if (err instanceof PgContextError) throw err;
-    console.warn('Postgres public client lookup fallback:', err);
-    return null;
+    console.warn('Postgres public client lookup failed:', err);
+    throw err;
   }
 }
 

@@ -11,6 +11,7 @@
     "clean": "rm -rf dist server.js",
     "seed:staging": "node scripts/seed-staging-salon.mjs",
     "lint": "tsc --noEmit",
+    "test:browser": "playwright test",
     "test": "node scripts/clean-test-state.mjs && tsx --test tests/*.test.ts"
   },
   "dependencies": {
@@ -33,13 +34,14 @@
     "vite": "^8.3.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
     "esbuild": "^0.25.0",
     "tailwindcss": "^4.3.3",
-    "typescript": "^7.0.2",
-    "@types/express": "^4.17.21"
+    "typescript": "^7.0.2"
   }
 }
