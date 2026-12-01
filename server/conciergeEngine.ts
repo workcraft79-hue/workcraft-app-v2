@@ -2337,12 +2337,33 @@ export function upsertClientProfile(
       ? null
       : undefined;
 
-  let existing = store.clients.find(
-    (c) =>
-      c.salonId === salonId &&
-      ((input.forcedClientId && c.id === input.forcedClientId) ||
-        canonicalPhoneKey(c.phone) === phoneKey)
+  const phoneMatches = store.clients.filter(
+    (c) => c.salonId === salonId && canonicalPhoneKey(c.phone) === phoneKey
   );
+  let existing = input.forcedClientId
+    ? store.clients.find((c) => c.salonId === salonId && c.id === input.forcedClientId)
+    : undefined;
+  existing ||= phoneMatches[0];
+  if (existing && input.forcedClientId) {
+    const staleIds = phoneMatches
+      .filter((c) => c !== existing && c.id !== input.forcedClientId)
+      .map((c) => c.id);
+    if (existing.id !== input.forcedClientId) {
+      staleIds.push(existing.id);
+      existing.id = input.forcedClientId;
+    }
+    if (staleIds.length > 0) {
+      const staleIdSet = new Set(staleIds);
+      store.clients = store.clients.filter(
+        (c) => c.salonId !== salonId || !staleIdSet.has(c.id)
+      );
+      for (const appointment of store.appointments) {
+        if (appointment.salonId === salonId && staleIdSet.has(appointment.clientId)) {
+          appointment.clientId = input.forcedClientId;
+        }
+      }
+    }
+  }
   if (!existing) {
     existing = {
       id: input.forcedClientId || `cli-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,

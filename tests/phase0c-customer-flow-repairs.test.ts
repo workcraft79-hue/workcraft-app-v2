@@ -739,6 +739,7 @@ test('Query 1 & 5: client-profile enforces E.164 country code, deduplicates in P
     assert.equal(saved.whatsappLinkAutoSent, false);
     assert.equal(mock.state.clients.length, 1);
     assert.equal(mock.state.clients[0].phone_e164, '+971509876543');
+    assert.equal(saved.returningClient.clientId, mock.state.clients[0].id);
 
     // Repeat submission with 00971509876543 must deduplicate to same client
     const dupRes = await fetch(`${srv.baseUrl}/api/public/salons/wc_7k9m2p4x8q2a/client-profile`, {
