@@ -1,6 +1,8 @@
 # Public Customer Live Acceptance Report
 
-**Decision: PARTIALLY COMPLETE — EXTERNAL BLOCKER**
+**Current decision (2026-12-01): PARTIALLY COMPLETE — EXTERNAL BLOCKER**
+
+The latest executed acceptance attempt and per-requirement results are recorded in **Final completion attempt — 2026-12-01** below. That section supersedes earlier snapshot-level statuses and test totals in this report.
 
 The Public Customer repairs are committed and deployed to the existing `staging-phase0b` Preview. The known RLS assertion failure is fixed. Live acceptance is blocked because the confirmed staging database is missing required migration-003 objects, the available database role cannot apply DDL, the expected synthetic salons do not exist in the current branch snapshot, and the Preview is SSO-protected while the Vercel CLI remains logged out. A user-reported earlier successful seed and live test result conflicts with this observation; the earlier run's database identity and output are not available in the checked workspace/history, so the discrepancy remains unresolved.
 
@@ -106,3 +108,81 @@ The existing implementation progress report records prior isolated mock runs of 
 5. Rerun the failed live PostgreSQL suite, then execute both live Playwright journeys and actual cross-tenant owner/API tests against the deployed Preview and the same verified staging branch.
 
 **Final decision: PARTIALLY COMPLETE — EXTERNAL BLOCKER**
+
+---
+
+## Final completion attempt — 2026-12-01
+
+**Overall status: PARTIALLY COMPLETE — EXTERNAL BLOCKER.** The application fix in this attempt was committed and deployed successfully to the existing Preview, but no authorized DDL credential, usable Vercel Preview session, or existing QA salon data was available. Requirements 1–5 therefore do not all pass. No production resource was accessed or changed; no database DDL, seed, branch, or RLS policy change was made.
+
+### Results for the five requirements
+
+| Requirement | Result | Evidence |
+|---|---|---|
+| 1. Apply and verify migration 003 | **BLOCKED** | Read-only connection verified Neon branch `br-cold-hall-beahmb64`, database `neondb`, schema `public`, role `workcraft_staging_verify`. The role is not a member of `neondb_owner`, is not superuser or RLS-bypass, and lacks `CREATE` on `public`. `bookings.usage_counted` and all three required migration functions are absent. No migration was applied. |
+| 2. Restore both synthetic salons | **BLOCKED** | Read-only query on the same verified branch returned `qa_salon_count=0` for `wc_qa_a_20261130` and `wc_qa_b_20261130`. No authorized staging write role was available, so neither salon was seeded. |
+| 3. Real PostgreSQL customer/booking tests | **BLOCKED** | The previously executed live quota/booking integration command failed **0/3** because migration-003 objects are missing. No successful live registration, duplicate-phone, availability, booking persistence, or personal-link retrieval run is evidenced. |
+| 4. Both complete Playwright journeys | **BLOCKED** | Both browser tests were executed against the existing Preview. **2 failed at page entry** because Preview SSO redirected to a Vercel “Log in to Vercel” screen; neither customer journey reached the application. Browser evidence is in `test-results/` (untracked, not committed). |
+| 5. Real API cross-tenant isolation | **BLOCKED** | No real cross-salon customer, booking, owner appointment, or API requests could pass Preview SSO. Staging catalog read confirmed RLS is enabled and forced on the four checked tables and found 14 relevant policies, but this is not proof of actual application/API tenant isolation. Pooled-context unit checks and mocked route-isolation tests pass; they are not a substitute for live checks. |
+
+### Identity, permissions, migration and security
+
+The latest identity query again returned endpoint host `ep-red-bonus-be8ncre4-pooler.c-9.us-east-2.aws.neon.tech`, Neon branch `br-cold-hall-beahmb64`, database `neondb`, schema `public`, and role `workcraft_staging_verify`. It returned `rolsuper=false`, `rolbypassrls=false`, `is_owner_member=false`, and `can_create_public=false`. Catalog checks returned `usage_counted=false`, `busy_blocks_fn=false`, `upsert_client_fn=false`, `increment_usage_fn=false`, `qa_salon_count=0`, `relevant_policy_count=14`, and `rls_force_count=4`.
+
+The migration `db/migrations/003_reconcile_authoritative_schema.sql` was inspected. It creates the missing booking functions/column and changes policies, so applying it requires owner/DDL authorization and post-migration security verification. No authorized DDL credentials are present in this workspace. The exact unblock action remains: an authorized Neon owner must verify the same branch/database/schema, review migration 003 including its policy changes, apply only the forward migration there, and verify resulting constraints, function privileges, and RLS policies. Do not apply the rollback migration or use production.
+
+The Vercel CLI is not installed and there is no local Vercel auth file or token in the current environment. The Preview remains SSO-protected; no protection setting was changed. A Vercel-authorized identity must provide an approved way to access the existing Preview (or an authorized Preview environment session) before browser/API acceptance can proceed.
+
+### Repair and exact changed files
+
+This continuation repaired a reproducible returning-customer identity defect: if the local customer cache already contained a matching phone under a stale ID, the customer link could be signed for that stale ID rather than PostgreSQL’s authoritative customer ID. The cache now prefers the authoritative ID, removes duplicate stale cache entries for that salon/phone, and relinks cached appointments. A focused regression assertion checks that the returned client ID equals the persisted mock-PostgreSQL ID. The repair does not alter database policies or seed data.
+
+Files changed by the complete Public Customer work on `staging-phase0b`:
+
+- `package.json` — test/build dependencies and scripts.
+- `package-lock.json` — corresponding lockfile updates.
+- `playwright.config.ts` — local/Preview browser target configuration.
+- `server/app.ts` — customer-flow API behavior and request handling.
+- `server/conciergeEngine.ts` — customer profile identity reconciliation, validation, availability, and booking flow.
+- `server/postgresRepo.ts` — PostgreSQL-backed public customer persistence/context handling.
+- `server/security.ts` — phone/token security helpers.
+- `src/components/CustomerBookingFlow.tsx` — service/availability flow.
+- `tests/browser/public-customer.spec.ts` — two real-journey acceptance cases; not passed live.
+- `tests/phase0b2a-rls-context.test.ts` — corrected four-query expectation and pooled GUC checks.
+- `tests/phase0c-customer-flow-repairs.test.ts` — customer-flow regression coverage, including authoritative ID consistency.
+- `reports/public-customer-live-acceptance-report.md` — this acceptance evidence and status.
+
+`.data/` and `test-results/` were not staged or committed.
+
+### Deployment
+
+- Existing branch: `staging-phase0b` (normal fast-forward; no new branch).
+- Latest application code commit: `6bf7f779ffadc019ffdea4c04299a6ce2aa3704d`.
+- Existing Preview URL: https://workcraft-app-git-staging-phase0b-workcraft79-8944.vercel.app
+- Vercel deployment status for the latest application commit: **success / completed**. GitHub Vercel status target: https://vercel.com/workcraft79-8944/workcraft-app/BcomftcGVABSdPM43oC5WDoxJEhb
+- The Preview URL redirects to Vercel SSO. Successful deployment is not evidence that the protected application journey was completed.
+
+### Commands and actual results in this continuation
+
+| Command | Result |
+|---|---|
+| `npx tsx --test tests/phase0b2a-rls-context.test.ts` | **PASS 7/7**, including pooled-connection GUC reset, transaction rollback, and route identity checks. |
+| `npx tsx --test tests/phase0c-customer-flow-repairs.test.ts tests/phone-e164.test.ts` | **PASS 13/13**, including the stale in-memory ID vs. PostgreSQL customer ID regression and phone validation. Expected simulated database-failure logs appeared in fail-closed tests. |
+| `npx tsx --test tests/phase0c-booking-lifecycle.test.ts tests/phase0c-voice-security.test.ts` | **PASS 16/16**. These are unit/mock-backed behavior checks, not live PostgreSQL tenant evidence. |
+| `npm run lint` | **PASS** (`tsc --noEmit`). |
+| `npx vite build --outDir /tmp/workcraft-customer-vite-build-final` | **PASS**, with the existing large-chunk warning. |
+| `npx esbuild server/vercelIndex.ts --bundle --format=esm --platform=node --target=node20 --packages=external --outfile=/tmp/workcraft-customer-api-final.mjs` | **PASS**. |
+| Read-only staging identity/catalog query (using the pre-existing `.env` URL only after exact host/database verification) | **PASS for identity verification**; confirmed exact staging branch and showed migration objects/salons absent as listed above. No writes. |
+| `npx playwright test tests/browser/public-customer.spec.ts` with `PLAYWRIGHT_BASE_URL=https://workcraft-app-git-staging-phase0b-workcraft79-8944.vercel.app` and verified staging test variables | **BLOCKED; 2 failed at entry**. Both page snapshots show Vercel login/SSO, not the application. No booking or API journey was performed. |
+| `npx tsx --test tests/phase0c-quota-trigger-integration.test.ts` with `STAGING_DATABASE_URL`, exact `EXPECTED_STAGING_DB_HOST`, and `CONFIRM_STAGING_PG_TESTS=1` (previous live execution) | **FAIL 0/3, skipped 0**: missing `get_public_stylist_busy_blocks(...)`, missing `bookings.usage_counted`, and missing `upsert_public_booking_client(...)`. Test cleanup left no data. This was not rerun because the branch schema did not change. |
+
+Earlier successful unit/build results and the historical reconciliation remain documented above; they do not upgrade the blocked real-database, browser, or application/API isolation results.
+
+### Remaining blockers
+
+1. An authorized Neon owner/DDL-capable staging credential is required to review and apply migration 003 on the exact existing staging branch, then verify its security changes.
+2. The same authorized staging writer must restore/create both requested QA salons with active services, stylists, and operating hours and verify their persistence.
+3. Vercel-authorized access to the already deployed, SSO-protected Preview is required to run the real customer journeys and actual cross-tenant API tests.
+4. After those blockers are resolved, rerun live PostgreSQL registration/duplicate/availability/booking/link tests, both Playwright journeys, and application/API cross-tenant customer, booking, and appointment tests. Acceptance remains incomplete until all pass against this same branch and Preview.
+
+**Final decision: PARTIALLY COMPLETE — EXTERNAL BLOCKER.**
