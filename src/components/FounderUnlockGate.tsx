@@ -99,6 +99,34 @@ function bufferToBase64(buf: ArrayBuffer | Uint8Array): string {
   return window.btoa(binary);
 }
 
+async function readFounderAuthJson<T extends { error?: string }>(
+  response: Response,
+  endpoint: string
+): Promise<T> {
+  const body = await response.text();
+  let data: T;
+  try {
+    data = JSON.parse(body) as T;
+  } catch {
+    const redirectedToAccessGate =
+      response.redirected ||
+      /login|sso|auth/i.test(new URL(response.url).pathname) ||
+      /vercel authentication|sign in to vercel|deployment protection/i.test(body.slice(0, 1200));
+    if (redirectedToAccessGate) {
+      throw new Error(
+        `Vercel Preview access protection intercepted ${endpoint} (HTTP ${response.status}). Sign in to the staging Preview, then reload it.`
+      );
+    }
+    throw new Error(
+      `${endpoint} returned a non-JSON response (HTTP ${response.status}). The Preview API route may be unavailable.`
+    );
+  }
+  if (!response.ok) {
+    throw new Error(data.error || `${endpoint} failed with HTTP ${response.status}.`);
+  }
+  return data;
+}
+
 export async function enrollFounderBiometricDevice(
   deviceLabel = 'Founder Mobile Device'
 ): Promise<{ ok: true; stored: StoredFounderBiometric } | { ok: false; error: string }> {
@@ -322,18 +350,22 @@ export const FounderUnlockGate: React.FC<FounderUnlockGateProps> = ({ onUnlocked
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pin: cleanedPin }),
       });
-      const data = (await res.json()) as {
+      const data = await readFounderAuthJson<{
         authenticated?: boolean;
         user?: AuthUser;
         error?: string;
-      };
-      if (!res.ok || !data.authenticated || !data.user) {
-        setErrorMsg(data.error || 'Incorrect Founder PIN.');
+      }>(res, '/api/auth/founder-session');
+      if (!data.authenticated || !data.user) {
+        setErrorMsg('Founder authentication did not return a valid session.');
         return;
       }
       onUnlocked(data.user, 'PIN');
-    } catch {
-      setErrorMsg('Connection interrupted. Please try again.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Founder sign-in request failed before a valid server response was received.'
+      );
     } finally {
       setIsSubmitting(false);
     }
