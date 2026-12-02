@@ -374,6 +374,17 @@ function createStatefulMockPgPool(initial?: Partial<DbStateSnapshot>) {
         const signatureIndex = params.length - 1;
         assert.ok(String(params[payloadIndex]).length > 0, 'signed actor payload must not be empty');
         assert.match(String(params[signatureIndex]), /^[0-9a-f]{64}$/i, 'signed actor signature must be SHA-256 HMAC');
+        const matches = [...sql.matchAll(/set_config\\('(app\\.current_[a-z_]+)', \\$(\\d+), true\\)/g)];
+        for (const match of matches) {
+          const idx = Number(match[2]) - 1;
+          const key = match[1];
+          const value = String(params[idx] ?? '');
+          if (['app.current_user_role', 'app.current_salon_id', 'app.current_agent_id', 'app.current_user_id'].includes(key)) {
+            gucs[key] = value;
+          } else {
+            scopedGucs[key] = value;
+          }
+        }
         return { rows: [], rowCount: 1 };
       }
 
