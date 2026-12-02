@@ -369,9 +369,11 @@ function createStatefulMockPgPool(initial?: Partial<DbStateSnapshot>) {
 
       if (sql.includes("set_config('app.actor_context_payload'")) {
         assert.equal(inTx, true, 'signed actor context must be written inside transaction');
-        assert.equal(params.length, 6, 'signed actor context includes four actor GUCs, payload, and signature');
-        assert.ok(String(params[4]).length > 0, 'signed actor payload must not be empty');
-        assert.match(String(params[5]), /^[0-9a-f]{64}$/i, 'signed actor signature must be SHA-256 HMAC');
+        assert.ok(params.length === 6 || params.length === 8, 'signed actor context includes payload and signature with actor/scope GUCs');
+        const payloadIndex = params.length - 2;
+        const signatureIndex = params.length - 1;
+        assert.ok(String(params[payloadIndex]).length > 0, 'signed actor payload must not be empty');
+        assert.match(String(params[signatureIndex]), /^[0-9a-f]{64}$/i, 'signed actor signature must be SHA-256 HMAC');
         return { rows: [], rowCount: 1 };
       }
 
