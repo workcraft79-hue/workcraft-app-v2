@@ -325,9 +325,14 @@ test(
       await client.query('RELEASE SAVEPOINT sp_stylist_insert');
 
       await client.query('SAVEPOINT sp_stylist_update');
-      await assert.rejects(
-        () => client.query(`UPDATE stylists SET active = FALSE WHERE id = $1`, [stylistId]),
-        /row-level security policy for table "stylists"/
+      const blockedStylistUpdate = await client.query(
+        `UPDATE stylists SET active = FALSE WHERE id = $1`,
+        [stylistId]
+      );
+      assert.equal(
+        blockedStylistUpdate.rowCount,
+        0,
+        'RLS must hide stylists from PUBLIC_FLOW updates (PostgreSQL filters the row rather than raising an error)'
       );
       await client.query('ROLLBACK TO SAVEPOINT sp_stylist_update');
       await client.query('RELEASE SAVEPOINT sp_stylist_update');
@@ -505,7 +510,7 @@ test(
         accessTokenHash: crypto.createHash('sha256').update(`tok-ok-${suffix}`).digest('hex'),
         accessTokenExpiresAtIso: '2026-12-18T07:30:00.000Z',
       });
-      assert.equal(firstRes.ok, true);
+      assert.equal(firstRes.ok, true, `First staging booking failed: ${JSON.stringify(firstRes)}`);
 
       // 2) Second booking exceeds quota (limit=1, grace=0) -> triggers P0002 & full rollback
       const secondRes = await recordBookingInPostgres({
