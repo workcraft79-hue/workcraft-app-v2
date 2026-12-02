@@ -1,4 +1,4 @@
-import { randomInt } from 'node:crypto';
+import { createHmac, randomBytes, randomInt } from 'node:crypto';
 import { test, expect } from '@playwright/test';
 import { Pool } from 'pg';
 
@@ -54,9 +54,40 @@ async function withFounderRead<T>(fn: (client: import('pg').PoolClient) => Promi
   const client = await getStagingPool().connect();
   try {
     await client.query('BEGIN READ ONLY');
+    const secretHex = (process.env.PG_ACTOR_CONTEXT_SECRET || '').trim().toLowerCase();
+    if (!/^[0-9a-f]{64,}$/.test(secretHex) || secretHex.length % 2 !== 0) {
+      throw new Error('Browser acceptance requires the staging PG_ACTOR_CONTEXT_SECRET.');
+    }
+    const issuedAt = Math.floor(Date.now() / 1000);
+    const payload = JSON.stringify({
+      v: 1,
+      kid: 'v1',
+      iat: issuedAt,
+      exp: issuedAt + 900,
+      nonce: randomBytes(16).toString('hex'),
+      role: 'FOUNDER',
+      salonId: '',
+      agentId: '',
+      userId: 'public-customer-browser-acceptance',
+      publicCode: '',
+      tokenHash: '',
+      bookingId: '',
+      clientId: '',
+      idempotencyKey: '',
+      challengeId: '',
+    });
+    const signature = createHmac('sha256', Buffer.from(secretHex, 'hex'))
+      .update(payload, 'utf8')
+      .digest('hex');
     await client.query(
-      `SELECT set_config('app.current_user_role', 'FOUNDER', true),
-              set_config('app.current_user_id', 'public-customer-browser-acceptance', true)`
+      `SELECT
+         set_config('app.current_user_role', 'FOUNDER', true),
+         set_config('app.current_salon_id', '', true),
+         set_config('app.current_agent_id', '', true),
+         set_config('app.current_user_id', 'public-customer-browser-acceptance', true),
+         set_config('app.actor_context_payload', $1, true),
+         set_config('app.actor_context_signature', $2, true)`,
+      [payload, signature]
     );
     return await fn(client);
   } finally {
