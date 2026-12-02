@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 
 import {
   recordBookingInPostgres,
@@ -71,6 +71,80 @@ const DB_TARGET = resolveIntegrationDbTarget();
 const SKIP_REASON = DB_TARGET
   ? false
   : 'Live PostgreSQL integration tests skipped (set TEST_POSTGRES_URL + CONFIRM_INTEGRATION_TESTS=1 or STAGING_DATABASE_URL + EXPECTED_STAGING_DB_HOST + CONFIRM_STAGING_PG_TESTS=1).';
+
+
+async function setSignedActorContext(
+  client: PoolClient,
+  actor: {
+    role: 'FOUNDER' | 'SALON_OWNER' | 'AGENT' | 'PUBLIC_FLOW';
+    salonId?: string;
+    agentId?: string;
+    userId?: string;
+    publicCode?: string;
+    tokenHash?: string;
+    bookingId?: string;
+    clientId?: string;
+    idempotencyKey?: string;
+    challengeId?: string;
+  }
+): Promise<void> {
+  const secretHex = (process.env.PG_ACTOR_CONTEXT_SECRET || '').trim().toLowerCase();
+  if (!/^[0-9a-f]{64,}$/.test(secretHex) || secretHex.length % 2 !== 0) {
+    throw new Error('PG_ACTOR_CONTEXT_SECRET must be a 32-byte-or-longer hex key for live integration tests.');
+  }
+  const now = Math.floor(Date.now() / 1000);
+  const claims = {
+    v: 1,
+    kid: 'v1',
+    iat: now,
+    exp: now + 600,
+    nonce: crypto.randomBytes(16).toString('hex'),
+    role: actor.role,
+    salonId: actor.salonId || '',
+    agentId: actor.agentId || '',
+    userId: actor.userId || '',
+    publicCode: actor.publicCode || '',
+    tokenHash: actor.tokenHash || '',
+    bookingId: actor.bookingId || '',
+    clientId: actor.clientId || '',
+    idempotencyKey: actor.idempotencyKey || '',
+    challengeId: actor.challengeId || '',
+  };
+  const payload = JSON.stringify(claims);
+  const signature = crypto
+    .createHmac('sha256', Buffer.from(secretHex, 'hex'))
+    .update(payload, 'utf8')
+    .digest('hex');
+  await client.query(
+    `SELECT
+       set_config('app.current_user_role', $1, true),
+       set_config('app.current_salon_id', $2, true),
+       set_config('app.current_agent_id', $3, true),
+       set_config('app.current_user_id', $4, true),
+       set_config('app.current_public_code', $5, true),
+       set_config('app.current_token_hash', $6, true),
+       set_config('app.current_booking_id', $7, true),
+       set_config('app.current_client_id', $8, true),
+       set_config('app.current_idempotency_key', $9, true),
+       set_config('app.current_challenge_id', $10, true),
+       set_config('app.actor_context_payload', $11, true),
+       set_config('app.actor_context_signature', $12, true)`,
+    [
+      claims.role,
+      claims.salonId,
+      claims.agentId,
+      claims.userId,
+      claims.publicCode,
+      claims.tokenHash,
+      claims.bookingId,
+      claims.clientId,
+      claims.idempotencyKey,
+      claims.challengeId,
+      payload,
+      signature,
+    ]
+  );
+}
 
 function makePool(target: ResolvedTestDbTarget): Pool {
   return new Pool({
@@ -164,10 +238,7 @@ test(
 
     try {
       await client.query('BEGIN');
-      await client.query(
-        `SELECT set_config('app.current_user_role', 'FOUNDER', true),
-                set_config('app.current_user_id', 'it-founder', true)`
-      );
+      await setSignedActorContext(client, { role: 'FOUNDER', userId: 'it-founder' });
       await client.query(
         `INSERT INTO salons (
            id, public_code, salon_name, owner_name, whatsapp_phone, owner_auth_phone, public_contact_phone,
@@ -206,14 +277,13 @@ test(
       );
 
       // Switch transaction context to PUBLIC_FLOW scoped to this booking + token
-      await client.query(
-        `SELECT
-           set_config('app.current_user_role', 'PUBLIC_FLOW', true),
-           set_config('app.current_salon_id', $1, true),
-           set_config('app.current_booking_id', $2, true),
-           set_config('app.current_token_hash', $3, true)`,
-        [salonId, bookingId, tokenHash]
-      );
+      await setSignedActorContext(client, {
+        role: 'PUBLIC_FLOW',
+        salonId,
+        publicCode,
+        bookingId,
+        tokenHash,
+      });
 
       // 1) Direct UPDATE of usage_counted under PUBLIC_FLOW must fail even if caller tries to forge app._usage_mark_booking_id
       await client.query('SAVEPOINT sp_direct_usage');
@@ -367,10 +437,7 @@ test(
     const seedClient = await pool.connect();
     try {
       await seedClient.query('BEGIN');
-      await seedClient.query(
-        `SELECT set_config('app.current_user_role', 'FOUNDER', true),
-                set_config('app.current_user_id', 'it-founder', true)`
-      );
+      await setSignedActorContext(seedClient, { role: 'FOUNDER', userId: 'it-founder' });
       await seedClient.query(
         `INSERT INTO salons (
            id, public_code, salon_name, owner_name, whatsapp_phone, owner_auth_phone, public_contact_phone,
@@ -471,10 +538,7 @@ test(
       const verifyClient = await pool.connect();
       try {
         await verifyClient.query('BEGIN');
-        await verifyClient.query(
-          `SELECT set_config('app.current_user_role', 'FOUNDER', true),
-                  set_config('app.current_user_id', 'it-founder', true)`
-        );
+        await setSignedActorContext(verifyClient, { role: 'FOUNDER', userId: 'it-founder' });
         const bkRows = await verifyClient.query<{ booking_ref: string; usage_counted: boolean }>(
           `SELECT booking_ref, usage_counted FROM bookings WHERE salon_id = $1`,
           [salonId]
@@ -512,10 +576,7 @@ test(
       const cleanupClient = await pool.connect();
       try {
         await cleanupClient.query('BEGIN');
-        await cleanupClient.query(
-          `SELECT set_config('app.current_user_role', 'FOUNDER', true),
-                  set_config('app.current_user_id', 'it-founder', true)`
-        );
+        await setSignedActorContext(cleanupClient, { role: 'FOUNDER', userId: 'it-founder' });
         await cleanupClient.query(`DELETE FROM salons WHERE id = $1`, [salonId]);
         await cleanupClient.query('COMMIT');
       } finally {
