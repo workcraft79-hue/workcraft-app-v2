@@ -369,9 +369,9 @@ function createStatefulMockPgPool(initial?: Partial<DbStateSnapshot>) {
 
       if (sql.includes("set_config('app.actor_context_payload'")) {
         assert.equal(inTx, true, 'signed actor context must be written inside transaction');
-        assert.equal(params.length, 2, 'signed actor context requires payload and signature');
-        assert.ok(String(params[0]).length > 0, 'signed actor payload must not be empty');
-        assert.match(String(params[1]), /^[0-9a-f]{64}$/i, 'signed actor signature must be SHA-256 HMAC');
+        assert.equal(params.length, 6, 'signed actor context includes four actor GUCs, payload, and signature');
+        assert.ok(String(params[4]).length > 0, 'signed actor payload must not be empty');
+        assert.match(String(params[5]), /^[0-9a-f]{64}$/i, 'signed actor signature must be SHA-256 HMAC');
         return { rows: [], rowCount: 1 };
       }
 
@@ -1864,7 +1864,7 @@ test('7 & 8. Cross-tenant access and missing/invalid identities fail closed acro
     );
     assert.equal(spoofRes.status, 200);
     const setCfg = mock.queries.find((q) => q.text.includes("set_config('app.current_user_role'"));
-    assert.deepEqual(setCfg?.params, ['SALON_OWNER', '1', '', 'usr-owner-1']);
+    assert.deepEqual(setCfg?.params?.slice(0, 4), ['SALON_OWNER', '1', '', 'usr-owner-1']);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
