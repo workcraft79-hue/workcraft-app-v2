@@ -1316,8 +1316,8 @@ test('1. Owner rescheduling updates PostgreSQL booking, audit log, and counter n
         services_snapshot: [{ id: 'svc-1', name: 'Classic Haircut', price: 1200, durationMins: 35 }],
         total_price: 1200,
         total_duration_mins: 35,
-        starts_at: '2026-12-03T07:00:00.000Z', // 12:00 PM UTC+5 (Thursday)
-        ends_at: '2026-12-03T07:35:00.000Z',
+        starts_at: '2027-12-02T07:00:00.000Z', // 12:00 PM UTC+5 (Thursday)
+        ends_at: '2027-12-02T07:35:00.000Z',
         status: 'CONFIRMED',
         source: 'WEB_QR',
         deal_id: null,
@@ -1334,7 +1334,7 @@ test('1. Owner rescheduling updates PostgreSQL booking, audit log, and counter n
   const result = await rescheduleAppointmentByOwner(
     '1',
     'BK-WEB-101',
-    { appointmentDate: '2026-12-03', timeSlot: '04:00 PM', barberName: 'Tariq Mehmood' },
+    { appointmentDate: '2027-12-02', timeSlot: '04:00 PM', barberName: 'Tariq Mehmood' },
     actor
   );
 
@@ -1345,8 +1345,8 @@ test('1. Owner rescheduling updates PostgreSQL booking, audit log, and counter n
 
   const pgBooking = mock.getState().bookings.find((b) => b.id === bkUuid)!;
   assert.equal(pgBooking.stylist_id, 'sty-2');
-  assert.equal(pgBooking.starts_at, '2026-12-03T11:00:00.000Z');
-  assert.equal(pgBooking.ends_at, '2026-12-03T11:35:00.000Z');
+  assert.equal(pgBooking.starts_at, '2027-12-02T11:00:00.000Z');
+  assert.equal(pgBooking.ends_at, '2027-12-02T11:35:00.000Z');
   assert.equal(mock.getState().usageMonthly[0].billable_bookings, 1);
   assert.equal(mock.getState().bookingAuditLog.length, 1);
   assert.equal(mock.getState().bookingAuditLog[0].actor_type, 'OWNER');
@@ -1369,8 +1369,8 @@ test('2. Public access-token lookup & rescheduling narrow PUBLIC_FLOW context an
         services_snapshot: [{ id: 'svc-1', name: 'Classic Haircut', price: 1200, durationMins: 35 }],
         total_price: 1200,
         total_duration_mins: 35,
-        starts_at: '2026-12-03T07:00:00.000Z',
-        ends_at: '2026-12-03T07:35:00.000Z',
+        starts_at: '2027-12-02T07:00:00.000Z',
+        ends_at: '2027-12-02T07:35:00.000Z',
         status: 'CONFIRMED',
         source: 'WEB_LINK',
         deal_id: null,
@@ -1386,7 +1386,7 @@ test('2. Public access-token lookup & rescheduling narrow PUBLIC_FLOW context an
         token_hash: hashToken(rawToken),
         booking_id: bkUuid,
         salon_id: '1',
-        expires_at: '2026-12-10T07:35:00.000Z',
+        expires_at: '2027-12-09T07:35:00.000Z',
         revoked_at: null,
       },
     ],
@@ -1405,7 +1405,7 @@ test('2. Public access-token lookup & rescheduling narrow PUBLIC_FLOW context an
 
   // Reschedule via token
   const res = await rescheduleBookingByAccessToken(rawToken, {
-    appointmentDate: '2026-12-03',
+    appointmentDate: '2027-12-02',
     timeSlot: '05:00 PM',
     barberName: 'Tariq Mehmood',
   });
@@ -1415,7 +1415,7 @@ test('2. Public access-token lookup & rescheduling narrow PUBLIC_FLOW context an
   assert.equal(res.booking?.barberName, 'Tariq Mehmood');
 
   const pgBooking = mock.getState().bookings.find((b) => b.id === bkUuid)!;
-  assert.equal(pgBooking.starts_at, '2026-12-03T12:00:00.000Z');
+  assert.equal(pgBooking.starts_at, '2027-12-02T12:00:00.000Z');
   assert.equal(pgBooking.stylist_id, 'sty-2');
   assert.equal(mock.getState().usageMonthly[0].billable_bookings, 1);
   assert.equal(mock.getState().bookingAuditLog[0].actor_type, 'CUSTOMER');
@@ -1449,8 +1449,8 @@ test('3. Public access-token cancellation frees slot, preserves quota, leaves ca
         services_snapshot: [{ id: 'svc-1', name: 'Classic Haircut', price: 1200, durationMins: 35 }],
         total_price: 1200,
         total_duration_mins: 35,
-        starts_at: '2026-12-03T07:00:00.000Z',
-        ends_at: '2026-12-03T07:35:00.000Z',
+        starts_at: '2027-12-02T07:00:00.000Z',
+        ends_at: '2027-12-02T07:35:00.000Z',
         status: 'CONFIRMED',
         source: 'WEB_LINK',
         deal_id: null,
@@ -1468,14 +1468,14 @@ test('3. Public access-token cancellation frees slot, preserves quota, leaves ca
         services_snapshot: [{ id: 'svc-1', name: 'Classic Haircut', price: 1200, durationMins: 35 }],
         total_price: 1200,
         total_duration_mins: 35,
-        starts_at: '2026-12-03T09:00:00.000Z',
-        ends_at: '2026-12-03T09:35:00.000Z',
+        starts_at: '2027-12-02T09:00:00.000Z',
+        ends_at: '2027-12-02T09:35:00.000Z',
         status: 'COMPLETED',
         source: 'WEB_LINK',
         deal_id: null,
         idempotency_key: null,
         proof_hash: 'proof-104',
-        completed_at: '2026-12-03T09:35:00.000Z',
+        completed_at: '2027-12-02T09:35:00.000Z',
         created_at: '2026-12-01T10:00:00.000Z',
       },
     ],
@@ -1485,7 +1485,7 @@ test('3. Public access-token cancellation frees slot, preserves quota, leaves ca
         token_hash: hashToken(activeToken),
         booking_id: bkActiveId,
         salon_id: '1',
-        expires_at: '2026-12-10T07:35:00.000Z',
+        expires_at: '2027-12-09T07:35:00.000Z',
         revoked_at: null,
       },
       {
@@ -1493,7 +1493,7 @@ test('3. Public access-token cancellation frees slot, preserves quota, leaves ca
         token_hash: hashToken(doneToken),
         booking_id: bkDoneId,
         salon_id: '1',
-        expires_at: '2026-12-10T09:35:00.000Z',
+        expires_at: '2027-12-09T09:35:00.000Z',
         revoked_at: null,
       },
     ],
@@ -1521,7 +1521,7 @@ test('3. Public access-token cancellation frees slot, preserves quota, leaves ca
   // Slot 12:00 PM for Master Aslam is now free again
   const avail = await getAvailableSlotsAndBarbers({
     salonId: '1',
-    date: '2026-12-03',
+    date: '2027-12-02',
     durationMins: 35,
     actor: createPublicFlowSalonActor('1'),
   });
@@ -1543,8 +1543,8 @@ test('4. Appointment completion and visit recording atomically updates Postgres 
         services_snapshot: [{ id: 'svc-1', name: 'Skin Fade', price: 1500, durationMins: 35 }],
         total_price: 1500,
         total_duration_mins: 35,
-        starts_at: '2026-12-03T07:00:00.000Z',
-        ends_at: '2026-12-03T07:35:00.000Z',
+        starts_at: '2027-12-02T07:00:00.000Z',
+        ends_at: '2027-12-02T07:35:00.000Z',
         status: 'IN_CHAIR',
         source: 'WEB_QR',
         deal_id: null,
@@ -1628,8 +1628,8 @@ test('5. Appointment status transitions enforce lifecycle state machine in Postg
         services_snapshot: [{ name: 'Haircut', price: 1000, durationMins: 35 }],
         total_price: 1000,
         total_duration_mins: 35,
-        starts_at: '2026-12-03T07:00:00.000Z',
-        ends_at: '2026-12-03T07:35:00.000Z',
+        starts_at: '2027-12-02T07:00:00.000Z',
+        ends_at: '2027-12-02T07:35:00.000Z',
         status: 'CONFIRMED',
         source: 'WEB_LINK',
         deal_id: null,
@@ -1647,8 +1647,8 @@ test('5. Appointment status transitions enforce lifecycle state machine in Postg
         services_snapshot: [{ name: 'Haircut', price: 1000, durationMins: 35 }],
         total_price: 1000,
         total_duration_mins: 35,
-        starts_at: '2026-12-03T08:00:00.000Z',
-        ends_at: '2026-12-03T08:35:00.000Z',
+        starts_at: '2027-12-02T08:00:00.000Z',
+        ends_at: '2027-12-02T08:35:00.000Z',
         status: 'CANCELED',
         source: 'WEB_LINK',
         deal_id: null,
@@ -1700,8 +1700,8 @@ test('6. Availability calculation uses PostgreSQL bookings & leaves authoritativ
         services_snapshot: [{ name: 'Haircut', price: 1000, durationMins: 40 }],
         total_price: 1000,
         total_duration_mins: 40,
-        starts_at: '2026-12-04T06:00:00.000Z', // 11:00 AM UTC+5 (Friday)
-        ends_at: '2026-12-04T06:40:00.000Z',
+        starts_at: '2027-12-03T06:00:00.000Z', // 11:00 AM UTC+5 (Friday)
+        ends_at: '2027-12-03T06:40:00.000Z',
         status: 'CONFIRMED',
         source: 'WEB_LINK',
         deal_id: null,
@@ -1719,8 +1719,8 @@ test('6. Availability calculation uses PostgreSQL bookings & leaves authoritativ
         services_snapshot: [{ name: 'Haircut', price: 1000, durationMins: 35 }],
         total_price: 1000,
         total_duration_mins: 35,
-        starts_at: '2026-12-04T11:00:00.000Z', // 04:00 PM UTC+5
-        ends_at: '2026-12-04T11:35:00.000Z',
+        starts_at: '2027-12-03T11:00:00.000Z', // 04:00 PM UTC+5
+        ends_at: '2027-12-03T11:35:00.000Z',
         status: 'CONFIRMED',
         source: 'WEB_LINK',
         deal_id: null,
@@ -1736,8 +1736,8 @@ test('6. Availability calculation uses PostgreSQL bookings & leaves authoritativ
         salon_id: '1',
         stylist_id: 'sty-2',
         lock_type: 'LEAVE',
-        starts_at: '2026-12-04T05:00:00.000Z', // 10:00 AM UTC+5
-        ends_at: '2026-12-04T08:00:00.000Z', // 01:00 PM UTC+5
+        starts_at: '2027-12-03T05:00:00.000Z', // 10:00 AM UTC+5
+        ends_at: '2027-12-03T08:00:00.000Z', // 01:00 PM UTC+5
         reason: 'Morning Leave',
       },
     ],
@@ -1746,7 +1746,7 @@ test('6. Availability calculation uses PostgreSQL bookings & leaves authoritativ
 
   const avail = await getAvailableSlotsAndBarbers({
     salonId: '1',
-    date: '2026-12-04', // Friday -> has 01:00 PM - 02:30 PM prayer break
+    date: '2027-12-03', // Friday -> has 01:00 PM - 02:30 PM prayer break
     durationMins: 35,
     actor: createPublicFlowSalonActor('1'),
   });
@@ -1767,7 +1767,7 @@ test('6. Availability calculation uses PostgreSQL bookings & leaves authoritativ
   const conflictRes = await rescheduleAppointmentByOwner(
     '1',
     'BK-WEB-108',
-    { appointmentDate: '2026-12-04', timeSlot: '04:00 PM', barberName: 'Tariq Mehmood' },
+    { appointmentDate: '2027-12-03', timeSlot: '04:00 PM', barberName: 'Tariq Mehmood' },
     actor
   );
   assert.equal(conflictRes.ok, false);
@@ -1787,7 +1787,7 @@ test('7 & 8. Cross-tenant access and missing/invalid identities fail closed acro
       rescheduleAppointmentByOwner(
         '2',
         'BK-2',
-        { appointmentDate: '2026-12-03', timeSlot: '04:00 PM' },
+        { appointmentDate: '2027-12-02', timeSlot: '04:00 PM' },
         owner1Actor
       ),
     (err: unknown) => err instanceof PgContextError && err.code === 'FORBIDDEN_TENANT'
@@ -1817,7 +1817,7 @@ test('7 & 8. Cross-tenant access and missing/invalid identities fail closed acro
     () =>
       getAvailableSlotsAndBarbers({
         salonId: '2',
-        date: '2026-12-03',
+        date: '2027-12-02',
         actor: owner1Actor,
       }),
     (err: unknown) => err instanceof PgContextError && err.code === 'FORBIDDEN_TENANT'
@@ -1833,7 +1833,7 @@ test('7 & 8. Cross-tenant access and missing/invalid identities fail closed acro
     (err: unknown) => err instanceof PgContextError && err.code === 'PRIVILEGE_ESCALATION'
   );
   await assert.rejects(
-    () => getAvailableSlotsAndBarbers({ salonId: '1', date: '2026-12-03', actor: agentActor }),
+    () => getAvailableSlotsAndBarbers({ salonId: '1', date: '2027-12-02', actor: agentActor }),
     (err: unknown) => err instanceof PgContextError && err.code === 'PRIVILEGE_ESCALATION'
   );
   assert.equal(mock.getConnectCount(), 0);
@@ -1896,8 +1896,8 @@ test('9. Mid-transaction failure triggers ROLLBACK and leaves PostgreSQL booking
         services_snapshot: [{ name: 'Haircut', price: 1200, durationMins: 35 }],
         total_price: 1200,
         total_duration_mins: 35,
-        starts_at: '2026-12-03T07:00:00.000Z',
-        ends_at: '2026-12-03T07:35:00.000Z',
+        starts_at: '2027-12-02T07:00:00.000Z',
+        ends_at: '2027-12-02T07:35:00.000Z',
         status: 'CONFIRMED',
         source: 'WEB_LINK',
         deal_id: null,
@@ -1957,8 +1957,8 @@ test('10. Concurrent exclusion violation (23P01) rolls back cleanly and returns 
         services_snapshot: [{ name: 'Haircut', price: 1200, durationMins: 35 }],
         total_price: 1200,
         total_duration_mins: 35,
-        starts_at: '2026-12-03T07:00:00.000Z',
-        ends_at: '2026-12-03T07:35:00.000Z',
+        starts_at: '2027-12-02T07:00:00.000Z',
+        ends_at: '2027-12-02T07:35:00.000Z',
         status: 'CONFIRMED',
         source: 'WEB_LINK',
         deal_id: null,
@@ -1974,7 +1974,7 @@ test('10. Concurrent exclusion violation (23P01) rolls back cleanly and returns 
         token_hash: hashToken(rawToken),
         booking_id: bkUuid,
         salon_id: '1',
-        expires_at: '2026-12-10T07:35:00.000Z',
+        expires_at: '2027-12-09T07:35:00.000Z',
         revoked_at: null,
       },
     ],
@@ -1983,14 +1983,14 @@ test('10. Concurrent exclusion violation (23P01) rolls back cleanly and returns 
   mock.setSimulateOverlapOnBookingUpdate(true);
 
   const tokenRes = await rescheduleBookingByAccessToken(rawToken, {
-    appointmentDate: '2026-12-03',
+    appointmentDate: '2027-12-02',
     timeSlot: '04:00 PM',
     barberName: 'Tariq Mehmood',
   });
   assert.equal(tokenRes.statusCode, 409);
   assert.equal(tokenRes.ok, false);
   assert.equal(mock.queries[mock.queries.length - 1].text, 'ROLLBACK');
-  assert.equal(mock.getState().bookings[0].starts_at, '2026-12-03T07:00:00.000Z');
+  assert.equal(mock.getState().bookings[0].starts_at, '2027-12-02T07:00:00.000Z');
   assert.equal(mock.getState().bookings[0].stylist_id, 'sty-1');
   assert.equal(mock.getState().bookingAuditLog.length, 0);
 });
@@ -2031,15 +2031,15 @@ test('11. Public booking creation marks usage_counted via increment_salon_monthl
     servicesSnapshot: [{ id: 'svc-1', name: 'Haircut', price: 1200, durationMins: 35 }],
     totalPrice: 1200,
     totalDurationMins: 35,
-    startsAtIso: '2026-12-05T07:00:00.000Z',
-    endsAtIso: '2026-12-05T07:35:00.000Z',
+    startsAtIso: '2027-12-04T07:00:00.000Z',
+    endsAtIso: '2027-12-04T07:35:00.000Z',
     source: 'WEB_LINK',
     idempotencyKey: 'idem-quota-ok-1',
     proofHash: 'proof-quota-ok-1',
     billingMonth: '2026-12',
     monthlyLimit: 5,
     accessTokenHash: hashToken(makeBookingToken('wc_7k9m2p4x8q2a', 'quota-ok-secret')),
-    accessTokenExpiresAtIso: '2026-12-12T07:35:00.000Z',
+    accessTokenExpiresAtIso: '2027-12-11T07:35:00.000Z',
   });
 
   assert.equal(res.ok, true);
@@ -2112,15 +2112,15 @@ test('12. Quota exceeded (SQLSTATE P0002) rolls back entire public booking trans
     servicesSnapshot: [{ id: 'svc-1', name: 'Haircut', price: 1200, durationMins: 35 }],
     totalPrice: 1200,
     totalDurationMins: 35,
-    startsAtIso: '2026-12-06T07:00:00.000Z',
-    endsAtIso: '2026-12-06T07:35:00.000Z',
+    startsAtIso: '2027-12-05T07:00:00.000Z',
+    endsAtIso: '2027-12-05T07:35:00.000Z',
     source: 'WEB_LINK',
     idempotencyKey: 'idem-quota-exceeded-1',
     proofHash: 'proof-quota-exceeded-1',
     billingMonth: '2026-12',
     monthlyLimit: 2,
     accessTokenHash: hashToken(makeBookingToken('wc_7k9m2p4x8q2a', 'quota-exceeded-secret')),
-    accessTokenExpiresAtIso: '2026-12-13T07:35:00.000Z',
+    accessTokenExpiresAtIso: '2027-12-12T07:35:00.000Z',
   });
 
   assert.equal(res.ok, false);
@@ -2155,8 +2155,8 @@ test('13. PUBLIC_FLOW has zero write access on stylists and booking/reschedule r
         services_snapshot: [{ id: 'svc-1', name: 'Classic Haircut', price: 1200, durationMins: 35 }],
         total_price: 1200,
         total_duration_mins: 35,
-        starts_at: '2026-12-03T07:00:00.000Z',
-        ends_at: '2026-12-03T07:35:00.000Z',
+        starts_at: '2027-12-02T07:00:00.000Z',
+        ends_at: '2027-12-02T07:35:00.000Z',
         status: 'CONFIRMED',
         source: 'WEB_LINK',
         deal_id: null,
@@ -2172,7 +2172,7 @@ test('13. PUBLIC_FLOW has zero write access on stylists and booking/reschedule r
         token_hash: hashToken(rawToken),
         booking_id: bkUuid,
         salon_id: '1',
-        expires_at: '2026-12-10T07:35:00.000Z',
+        expires_at: '2027-12-09T07:35:00.000Z',
         revoked_at: null,
       },
     ],
@@ -2213,15 +2213,15 @@ test('13. PUBLIC_FLOW has zero write access on stylists and booking/reschedule r
     servicesSnapshot: [{ id: 'svc-1', name: 'Haircut', price: 1200, durationMins: 35 }],
     totalPrice: 1200,
     totalDurationMins: 35,
-    startsAtIso: '2026-12-03T09:00:00.000Z',
-    endsAtIso: '2026-12-03T09:35:00.000Z',
+    startsAtIso: '2027-12-02T09:00:00.000Z',
+    endsAtIso: '2027-12-02T09:35:00.000Z',
     source: 'WEB_LINK',
     idempotencyKey: 'idem-bad-stylist',
     proofHash: 'proof-bad-stylist',
     billingMonth: '2026-12',
     monthlyLimit: 100,
     accessTokenHash: hashToken(makeBookingToken('wc_7k9m2p4x8q2a', 'bad-stylist-tok')),
-    accessTokenExpiresAtIso: '2026-12-10T09:35:00.000Z',
+    accessTokenExpiresAtIso: '2027-12-09T09:35:00.000Z',
   });
   assert.equal(badBooking.ok, false);
   if (!badBooking.ok) {
@@ -2231,7 +2231,7 @@ test('13. PUBLIC_FLOW has zero write access on stylists and booking/reschedule r
 
   // 3) Public access-token reschedule to a valid active stylist still succeeds without writing stylists
   const okResched = await rescheduleBookingByAccessToken(rawToken, {
-    appointmentDate: '2026-12-03',
+    appointmentDate: '2027-12-02',
     timeSlot: '05:00 PM',
     barberName: 'Tariq Mehmood',
   });
@@ -2261,8 +2261,8 @@ test('14. guard_bookings_public_update restricts PUBLIC_FLOW to status-preservin
         services_snapshot: [{ name: 'Haircut', price: 1200, durationMins: 35 }],
         total_price: 1200,
         total_duration_mins: 35,
-        starts_at: '2026-12-03T07:00:00.000Z',
-        ends_at: '2026-12-03T07:35:00.000Z',
+        starts_at: '2027-12-02T07:00:00.000Z',
+        ends_at: '2027-12-02T07:35:00.000Z',
         status: 'CONFIRMED',
         source: 'WEB_LINK',
         deal_id: null,
@@ -2281,8 +2281,8 @@ test('14. guard_bookings_public_update restricts PUBLIC_FLOW to status-preservin
         services_snapshot: [{ name: 'Haircut', price: 1200, durationMins: 35 }],
         total_price: 1200,
         total_duration_mins: 35,
-        starts_at: '2026-12-03T08:00:00.000Z',
-        ends_at: '2026-12-03T08:35:00.000Z',
+        starts_at: '2027-12-02T08:00:00.000Z',
+        ends_at: '2027-12-02T08:35:00.000Z',
         status: 'IN_CHAIR',
         source: 'WEB_LINK',
         deal_id: null,
@@ -2301,15 +2301,15 @@ test('14. guard_bookings_public_update restricts PUBLIC_FLOW to status-preservin
         services_snapshot: [{ name: 'Haircut', price: 1200, durationMins: 35 }],
         total_price: 1200,
         total_duration_mins: 35,
-        starts_at: '2026-12-03T09:00:00.000Z',
-        ends_at: '2026-12-03T09:35:00.000Z',
+        starts_at: '2027-12-02T09:00:00.000Z',
+        ends_at: '2027-12-02T09:35:00.000Z',
         status: 'COMPLETED',
         source: 'WEB_LINK',
         deal_id: null,
         idempotency_key: null,
         proof_hash: 'proof-116',
         usage_counted: true,
-        completed_at: '2026-12-03T09:35:00.000Z',
+        completed_at: '2027-12-02T09:35:00.000Z',
         created_at: '2026-12-01T10:00:00.000Z',
       },
     ],
@@ -2319,7 +2319,7 @@ test('14. guard_bookings_public_update restricts PUBLIC_FLOW to status-preservin
         token_hash: hashToken(confirmedToken),
         booking_id: bkConfirmedId,
         salon_id: '1',
-        expires_at: '2026-12-10T07:35:00.000Z',
+        expires_at: '2027-12-09T07:35:00.000Z',
         revoked_at: null,
       },
     ],
@@ -2344,7 +2344,7 @@ test('14. guard_bookings_public_update restricts PUBLIC_FLOW to status-preservin
         () =>
           rawClient.query(
             `UPDATE bookings SET status = $1, completed_at = $2 WHERE id = $3 AND salon_id = $4`,
-            [badStatus, '2026-12-03T07:35:00.000Z', bkConfirmedId, '1']
+            [badStatus, '2027-12-02T07:35:00.000Z', bkConfirmedId, '1']
           ),
         /PUBLIC_FLOW status transition CONFIRMED ->/
       );
@@ -2363,7 +2363,7 @@ test('14. guard_bookings_public_update restricts PUBLIC_FLOW to status-preservin
       () =>
         rawClient.query(
           `UPDATE bookings SET status = 'COMPLETED', completed_at = $1 WHERE id = $2 AND salon_id = $3`,
-          ['2026-12-03T08:35:00.000Z', bkInChairId, '1']
+          ['2027-12-02T08:35:00.000Z', bkInChairId, '1']
         ),
       /PUBLIC_FLOW status transition IN_CHAIR -> COMPLETED is not permitted/
     );
@@ -2372,7 +2372,7 @@ test('14. guard_bookings_public_update restricts PUBLIC_FLOW to status-preservin
     await assert.rejects(
       () =>
         rawClient.query(
-          `UPDATE bookings SET status = 'CANCELED', starts_at = '2026-12-03T12:00:00.000Z' WHERE id = $1 AND salon_id = $2`,
+          `UPDATE bookings SET status = 'CANCELED', starts_at = '2027-12-02T12:00:00.000Z' WHERE id = $1 AND salon_id = $2`,
           [bkConfirmedId, '1']
         ),
       /PUBLIC_FLOW cancellation may not alter stylist_id or booking time/
@@ -2403,7 +2403,7 @@ test('14. guard_bookings_public_update restricts PUBLIC_FLOW to status-preservin
 
   // Permitted status-preserving reschedule followed by clean CANCELED transition
   const resched = await rescheduleBookingByAccessToken(confirmedToken, {
-    appointmentDate: '2026-12-03',
+    appointmentDate: '2027-12-02',
     timeSlot: '06:00 PM',
     barberName: 'Tariq Mehmood',
   });
@@ -2414,5 +2414,3 @@ test('14. guard_bookings_public_update restricts PUBLIC_FLOW to status-preservin
   assert.equal(canceled.ok, true);
   assert.equal(canceled.booking?.status, 'CANCELED');
 });
-
-
