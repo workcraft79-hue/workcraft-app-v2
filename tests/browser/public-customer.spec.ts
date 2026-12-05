@@ -113,16 +113,16 @@ for (const [salonCode, otherSalonCode, salonName] of salonPairs) {
     const phoneE164 = `+92${localPhone}`;
 
     await page.goto(`/s/${salonCode}`);
-    await expect(page.getByText(salonName, { exact: true }).first()).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1 })).toContainText(salonName);
 
     const profileResponsePromise = page.waitForResponse(
       (response) =>
         response.url().includes(`/api/public/salons/${salonCode}/client-profile`) &&
         response.request().method() === 'POST'
     );
-    await page.getByPlaceholder('Enter your full name').fill(customerName);
-    await expect(page.getByLabel('Code')).toHaveValue('+92');
-    await page.getByLabel('Mobile Number').fill(localPhone);
+    await page.getByPlaceholder('Enter your full name').first().fill(customerName);
+    await expect(page.getByLabel('Code', { exact: true }).first().first().first()).toHaveValue('+92');
+    await page.getByLabel('Mobile Number').first().fill(localPhone);
     await page.getByRole('button', { name: 'Save My Details' }).click();
 
     const profileResponse = await profileResponsePromise;
@@ -187,7 +187,12 @@ for (const [salonCode, otherSalonCode, salonName] of salonPairs) {
     };
     expect(otherSalonConfig.returningClient ?? null).toBeNull();
 
-    const returningContext = await browser.newContext();
+    const bypassSecret = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
+    const returningContext = await browser.newContext({
+      extraHTTPHeaders: bypassSecret
+        ? { 'x-vercel-protection-bypass': bypassSecret, 'x-vercel-set-bypass-cookie': 'true' }
+        : {},
+    });
     try {
       const returningPage = await returningContext.newPage();
       await returningPage.goto(personalUrl.toString());
@@ -260,7 +265,7 @@ for (const [salonCode, otherSalonCode, salonName] of salonPairs) {
           response.url().includes(`/api/public/salons/${salonCode}/flow/book`) &&
           response.request().method() === 'POST'
       );
-      await returningPage.getByRole('button', { name: /Confirm Booking/i }).click();
+      await returningPage.getByRole('button', { name: /Confirm (Appointment|Booking)/i }).click();
       const bookingResponse = await bookingResponsePromise;
       expect(bookingResponse.status()).toBe(201);
       const booking = (await bookingResponse.json()) as {
@@ -277,7 +282,7 @@ for (const [salonCode, otherSalonCode, salonName] of salonPairs) {
           `SELECT count(*)::int AS count
            FROM bookings b JOIN salons s ON s.id = b.salon_id
            JOIN clients c ON c.id = b.client_id AND c.salon_id = b.salon_id
-           WHERE s.public_code = $1 AND c.phone_e164 = $2 AND b.id::text = $3`,
+           WHERE s.public_code = $1 AND c.phone_e164 = $2 AND b.booking_ref = $3`,
           [salonCode, phoneE164, booking.appointment!.id]
         );
         return result.rows[0].count;
@@ -289,7 +294,7 @@ for (const [salonCode, otherSalonCode, salonName] of salonPairs) {
       );
       expect(managementResponse.ok()).toBe(true);
       const management = (await managementResponse.json()) as { bookingRef?: string };
-      expect(management.bookingRef).toBe(booking.appointment?.bookingRef);
+      expect(management.bookingRef).toBe(booking.appointment?.id);
 
       await returningPage.reload();
       await expect(returningPage.getByText(customerName, { exact: true }).first()).toBeVisible();

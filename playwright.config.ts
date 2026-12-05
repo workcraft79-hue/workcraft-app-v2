@@ -3,6 +3,16 @@ import { defineConfig, devices } from '@playwright/test';
 const baseURL = process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:3110';
 const useLocalServer = !process.env.PLAYWRIGHT_BASE_URL;
 
+// Lets automated tests pass Vercel Deployment Protection on Preview URLs.
+// The secret is read from the environment and is never written to the repo.
+const vercelBypassSecret = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
+const extraHTTPHeaders: Record<string, string> = vercelBypassSecret
+  ? {
+      'x-vercel-protection-bypass': vercelBypassSecret,
+      'x-vercel-set-bypass-cookie': 'true',
+    }
+  : {};
+
 export default defineConfig({
   testDir: './tests/browser',
   timeout: 45_000,
@@ -12,6 +22,7 @@ export default defineConfig({
   reporter: 'line',
   use: {
     baseURL,
+    extraHTTPHeaders,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
     ...devices['Desktop Chrome'],
