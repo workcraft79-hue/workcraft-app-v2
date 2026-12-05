@@ -97,8 +97,8 @@ import {
   assertProductionDatabaseReady,
   createPublicFlowSalonActor,
   derivePgActorFromAuthUser,
-listSalonBookingsFromPostgres,
-syncSalonServicesInPostgres,
+  listSalonBookingsFromPostgres,
+  syncSalonServicesInPostgres,
   syncSalonStylistsInPostgres,
 } from './postgresRepo.js';
 import {
@@ -1476,7 +1476,7 @@ export function createApiApp(port = 3000): express.Express {
     }
   );
 
-   // Owner/Founder booking queue. PostgreSQL is the source of truth: a database problem is
+  // Owner/Founder booking queue. PostgreSQL is the source of truth: a database problem is
   // reported as an error, never as an empty queue.
   app.get(
     '/api/salons/:salonId/bookings',
@@ -1497,6 +1497,26 @@ export function createApiApp(port = 3000): express.Express {
         }
         console.error('Failed to list salon bookings:', err);
         return res.status(500).json({ ok: false, error: 'Failed to load bookings.' });
+      }
+    }
+  );
+
+  app.put(
+    '/api/salons/:salonId/retention-settings',
+    requireAuth,
+    requireSalonTenantAccess(false),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const { salonId } = req.params;
+        const actor = derivePgActorFromAuthUser(req.authUser!, { targetSalonId: salonId });
+        const updated = await updateRetentionSettings(salonId, req.body || {}, actor);
+        return res.json(updated);
+      } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ error: err.message });
+        }
+        console.error('Failed to save retention settings:', err);
+        return res.status(500).json({ error: 'Failed to save retention settings.' });
       }
     }
   );
