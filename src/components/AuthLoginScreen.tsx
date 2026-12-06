@@ -181,6 +181,8 @@ export const AuthLoginScreen: React.FC<AuthLoginScreenProps> = ({
           </div>
         </div>
 
+        {step === 'IDENTIFIER' && <OwnerPinLogin onAuthenticated={onAuthenticated} />}
+
         {/* Main Login Card */}
         <section className="rounded-2xl border border-[#30363D] bg-[#161B22] p-5 sm:p-6 space-y-5">
           <div className="space-y-1 border-b border-[#30363D] pb-4">
@@ -320,8 +322,6 @@ export const AuthLoginScreen: React.FC<AuthLoginScreenProps> = ({
             </form>
           )}
         </section>
-
-        {step === 'IDENTIFIER' && <OwnerPinLogin onAuthenticated={onAuthenticated} />}
 
         {/* Zero-Privilege New Salon Owner Self-Onboarding & PWA Installation Entry */}
         {step === 'IDENTIFIER' && onStartSelfOnboarding && (
