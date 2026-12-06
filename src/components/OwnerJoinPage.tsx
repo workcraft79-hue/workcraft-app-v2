@@ -15,6 +15,7 @@ export const OwnerJoinPage: React.FC<OwnerJoinPageProps> = ({ token }) => {
   const [pinAgain, setPinAgain] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [signInPhone, setSignInPhone] = useState('');
 
   useEffect(() => {
     let cancelled = false;
@@ -64,14 +65,15 @@ export const OwnerJoinPage: React.FC<OwnerJoinPageProps> = ({ token }) => {
         credentials: 'include',
         body: JSON.stringify({ pin }),
       });
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      const data = (await res.json().catch(() => ({}))) as { error?: string; user?: { phone?: string } };
       if (!res.ok) {
         if (res.status === 404) setStatus('invalid');
         else setError(data.error || 'Could not save your PIN. Please try again.');
         return;
       }
+      setSignInPhone(data.user?.phone || '');
       setStatus('done');
-      window.setTimeout(() => window.location.assign('/'), 1200);
+      window.setTimeout(() => window.location.assign('/'), 4000);
     } catch {
       setError('Network problem. Please check your connection and try again.');
     } finally {
@@ -108,7 +110,11 @@ export const OwnerJoinPage: React.FC<OwnerJoinPageProps> = ({ token }) => {
 
         {status === 'done' && (
           <div className="rounded-xl border border-[#116329] bg-[#0D3822] px-3.5 py-3 text-xs text-[#3FB950] flex items-center gap-2">
-            <ShieldCheck className="size-4" /> PIN saved. Opening your dashboard...
+            <ShieldCheck className="size-4 shrink-0" />
+            <span>
+              PIN saved. Opening your dashboard...
+              {signInPhone ? ` Next time, sign in with ${signInPhone} and your PIN.` : ''}
+            </span>
           </div>
         )}
 

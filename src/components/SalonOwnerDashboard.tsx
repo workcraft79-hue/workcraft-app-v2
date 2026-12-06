@@ -57,6 +57,7 @@ import {
 import { PortalCard } from './PortalCard';
 import { BroadcastTab } from './Tabs/BroadcastTab';
 import { SalonWindowPosterPdf } from './SalonWindowPosterPdf';
+import QRCode from 'qrcode';
 import { SalonRetentionSettingsPanel } from './SalonRetentionSettingsPanel';
 import { VoiceRecorder, type RecordedOpusClip, type VoiceRecorderHandle } from './VoiceRecorder';
 import {
@@ -4307,8 +4308,33 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
     setServices((prev) => prev.map((s) => (s.id === id ? { ...s, price: newPrice } : s)));
   };
 
+  // Salons that live in the database report their real public code here.
+  const [dbPublicCode, setDbPublicCode] = useState<string | null>(null);
+  const [publicCodeChecked, setPublicCodeChecked] = useState(false);
+  const [storefrontQr, setStorefrontQr] = useState('');
+  const [storefrontLinkCopied, setStorefrontLinkCopied] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    setPublicCodeChecked(false);
+    fetch(`/api/salons/${encodeURIComponent(currentSalon.id)}/public-profile`, { credentials: 'include' })
+      .then(async (res) => (res.ok ? ((await res.json()) as { publicCode?: string }) : null))
+      .then((data) => {
+        if (!cancelled) setDbPublicCode(data?.publicCode ? String(data.publicCode) : null);
+      })
+      .catch(() => {
+        if (!cancelled) setDbPublicCode(null);
+      })
+      .finally(() => {
+        if (!cancelled) setPublicCodeChecked(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentSalon.id]);
+
   const resolvedSalonPublicCode =
     conciergeState?.publicCode ||
+    dbPublicCode ||
     (currentSalon.id === '1'
       ? 'wc_7k9m2p4x8q2a'
       : currentSalon.id === '2'
@@ -4320,6 +4346,27 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
       : currentSalon.id === '5'
       ? 'wc_6m9q3x7v2p5d'
       : currentSalon.id);
+
+  useEffect(() => {
+    if (!publicCodeChecked || !resolvedSalonPublicCode.startsWith('wc_') || typeof window === 'undefined') {
+      setStorefrontQr('');
+      return;
+    }
+    let cancelled = false;
+    QRCode.toDataURL(`${window.location.origin}/s/${encodeURIComponent(resolvedSalonPublicCode)}`, {
+      margin: 1,
+      width: 240,
+    })
+      .then((url) => {
+        if (!cancelled) setStorefrontQr(url);
+      })
+      .catch(() => {
+        if (!cancelled) setStorefrontQr('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [publicCodeChecked, resolvedSalonPublicCode]);
 
   const handleAddStylistLeave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -5794,6 +5841,26 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                     <ExternalLink className="size-3.5" />
                     <span>Loading Booking Link...</span>
                   </span>
+                )}
+                {storefrontQr && (
+                  <div className="flex items-center gap-3 rounded-xl border border-[#30363D] bg-[#0D1117] p-2">
+                    <img src={storefrontQr} alt="Scan to book at this salon" className="size-24 rounded-lg bg-white p-1" />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(`${window.location.origin}/s/${encodeURIComponent(resolvedSalonPublicCode)}`);
+                          setStorefrontLinkCopied(true);
+                          setTimeout(() => setStorefrontLinkCopied(false), 2000);
+                        } catch {
+                          setStorefrontLinkCopied(false);
+                        }
+                      }}
+                      className="min-h-[44px] rounded-xl border border-[#30363D] hover:border-[#06B6D4] px-3 text-[11px] font-mono font-bold text-[#06B6D4]"
+                    >
+                      {storefrontLinkCopied ? 'Copied!' : 'Copy link'}
+                    </button>
+                  </div>
                 )}
               </div>
             </div>

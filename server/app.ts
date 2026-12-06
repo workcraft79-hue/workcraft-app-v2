@@ -97,6 +97,7 @@ import { PgContextError } from './pgContextError.js';
 import {
   OwnerAccessError,
   createOwnerInvite,
+  getSalonPublicProfile,
   inspectOwnerInvite,
   isPlausibleInviteToken,
   isValidOwnerPin,
@@ -1625,6 +1626,28 @@ export function createApiApp(port = 3000): express.Express {
         }
         console.error('Failed to list salon bookings:', err);
         return res.status(500).json({ ok: false, error: 'Failed to load bookings.' });
+      }
+    }
+  );
+
+  // The salon's public booking code, so the dashboard can show the right link and QR code.
+  app.get(
+    '/api/salons/:salonId/public-profile',
+    requireAuth,
+    requireSalonTenantAccess(false),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const { salonId } = req.params;
+        const actor = derivePgActorFromAuthUser(req.authUser!, { targetSalonId: salonId });
+        const profile = await getSalonPublicProfile(salonId, actor);
+        if (!profile) return res.status(404).json({ ok: false, error: 'Salon not found.' });
+        return res.json({ ok: true, publicCode: profile.publicCode, salonName: profile.salonName });
+      } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ ok: false, error: err.message });
+        }
+        console.error('Failed to load salon public profile:', err);
+        return res.status(503).json({ ok: false, error: 'Salon profile is unavailable right now.' });
       }
     }
   );

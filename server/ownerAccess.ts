@@ -287,3 +287,18 @@ export async function ownerPinLogin(phoneE164: string, pin: string): Promise<Own
   }
   return { ok: false, reason: 'INVALID' };
 }
+
+/** The public booking code of a salon, read with the caller's own (owner or Founder) identity. */
+export async function getSalonPublicProfile(
+  salonId: string,
+  actor: Parameters<typeof withPgTransaction>[0]
+): Promise<{ publicCode: string; salonName: string } | null> {
+  return withPgTransaction(actor, async (client) => {
+    const res = await client.query<{ public_code: string; salon_name: string }>(
+      'SELECT public_code, salon_name FROM public.salons WHERE id = $1',
+      [salonId]
+    );
+    const row = res.rows[0];
+    return row ? { publicCode: row.public_code, salonName: row.salon_name } : null;
+  });
+}
