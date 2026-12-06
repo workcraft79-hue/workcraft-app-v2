@@ -83,6 +83,8 @@ import {
   requireWebhookSecret,
   rotateAllSessions,
   sanitizePhone,
+  normalizePhoneToE164,
+  normalizePhoneToE164,
   sanitizePlainText,
   setCustomerBrowserCookie,
   setSessionCookie,
@@ -93,6 +95,26 @@ import {
 } from './security.js';
 import { enforceRateLimit, extractClientIpKey, isRateLimiterConfigured } from './rateLimiter.js';
 import { PgContextError } from './pgContextError.js';
+import {
+  OwnerAccessError,
+  createOwnerInvite,
+  inspectOwnerInvite,
+  isPlausibleInviteToken,
+  isValidOwnerPin,
+  isWeakOwnerPin,
+  ownerPinLogin,
+  redeemOwnerInvite,
+} from './ownerAccess.js';
+import {
+  OwnerAccessError,
+  createOwnerInvite,
+  inspectOwnerInvite,
+  isPlausibleInviteToken,
+  isValidOwnerPin,
+  isWeakOwnerPin,
+  ownerPinLogin,
+  redeemOwnerInvite,
+} from './ownerAccess.js';
 import {
   assertProductionDatabaseReady,
   createPublicFlowSalonActor,
@@ -572,6 +594,240 @@ export function createApiApp(port = 3000): express.Express {
     const token = signSessionToken(verified.user);
     setSessionCookie(res, token, req);
     return res.json({ authenticated: true, user: verified.user });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Salon owner onboarding: Founder invite link -> owner sets a 6-digit PIN -> phone + PIN login.
+  // ---------------------------------------------------------------------------
+  const ownerInviteOrigin = (req: express.Request): string => {
+    const proto = String(req.header('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
+    const host = String(req.header('x-forwarded-host') || req.header('host') || '').split(',')[0].trim();
+    if (!/^https?$/.test(proto) || !/^[a-z0-9.-]+(:\d{1,5})?$/i.test(host)) return '';
+    return `${proto}://${host}`;
+  };
+
+  app.post('/api/founder/owner-invites', requireAuth, requireRole('FOUNDER'), async (req: AuthenticatedRequest, res) => {
+    const salonId = sanitizePlainText(req.body?.salonId, 80);
+    const ownerName = sanitizePlainText(req.body?.ownerName, 120);
+    const phone = normalizePhoneToE164(String(req.body?.ownerPhone ?? ''));
+    if (!salonId || !ownerName || !phone.ok) {
+      return res.status(400).json({ error: 'Salon, owner name and a valid mobile number (with country code) are required.' });
+    }
+    try {
+      const invite = await createOwnerInvite({
+        founder: req.authUser!,
+        salonId,
+        ownerName,
+        ownerPhoneE164: phone.e164,
+      });
+      const origin = ownerInviteOrigin(req);
+      return res.json({
+        ok: true,
+        inviteUrl: `${origin}/owner-join/${invite.token}`,
+        expiresAt: invite.expiresAt.toISOString(),
+      });
+    } catch (err) {
+      if (err instanceof OwnerAccessError) {
+        const status = err.code === 'FORBIDDEN' ? 403 : err.code === 'SALON_NOT_FOUND' ? 404 : 400;
+        return res.status(status).json({ error: err.message });
+      }
+      console.error('Failed to create owner invite:', err);
+      return res.status(503).json({ error: 'Owner invites are unavailable right now.' });
+    }
+  });
+
+  app.get('/api/owner-invites/:token', async (req, res) => {
+    const ipKey = extractClientIpKey(req.header('x-forwarded-for'), req.ip);
+    const rl = await enforceRateLimit(`owner-invite:inspect:${ipKey}`, 30, 300, { failClosedInProd: true });
+    if (rl.unavailable) return res.status(503).json({ error: 'Security rate limiter unavailable.' });
+    if (!rl.allowed) return res.status(429).json({ error: `Too many attempts. Try again in ${rl.retryAfterSec}s.` });
+    const token = req.params.token;
+    if (!isPlausibleInviteToken(token)) {
+      return res.status(404).json({ error: 'This invite link is invalid or has expired.' });
+    }
+    try {
+      const summary = await inspectOwnerInvite(token);
+      if (!summary) return res.status(404).json({ error: 'This invite link is invalid or has expired.' });
+      return res.json({ ok: true, salonName: summary.salonName, ownerName: summary.ownerName });
+    } catch (err) {
+      console.error('Failed to inspect owner invite:', err);
+      return res.status(503).json({ error: 'Invite service unavailable. Please try again.' });
+    }
+  });
+
+  app.post('/api/owner-invites/:token/redeem', async (req, res) => {
+    const ipKey = extractClientIpKey(req.header('x-forwarded-for'), req.ip);
+    const rl = await enforceRateLimit(`owner-invite:redeem:${ipKey}`, 10, 300, { failClosedInProd: true });
+    if (rl.unavailable) return res.status(503).json({ error: 'Security rate limiter unavailable.' });
+    if (!rl.allowed) return res.status(429).json({ error: `Too many attempts. Try again in ${rl.retryAfterSec}s.` });
+    const token = req.params.token;
+    const pin = req.body?.pin;
+    if (!isPlausibleInviteToken(token)) {
+      return res.status(404).json({ error: 'This invite link is invalid or has expired.' });
+    }
+    if (!isValidOwnerPin(pin)) {
+      return res.status(400).json({ error: 'Your PIN must be exactly 6 digits.' });
+    }
+    if (isWeakOwnerPin(pin)) {
+      return res.status(400).json({ error: 'That PIN is too easy to guess. Choose a different 6 digits.' });
+    }
+    try {
+      const user = await redeemOwnerInvite(token, pin);
+      setSessionCookie(res, signSessionToken(user), req);
+      return res.json({ authenticated: true, user });
+    } catch (err) {
+      if (err instanceof OwnerAccessError) {
+        const status = err.code === 'INVITE_INVALID' ? 404 : 409;
+        return res.status(status).json({ error: err.message });
+      }
+      console.error('Failed to redeem owner invite:', err);
+      return res.status(503).json({ error: 'Invite service unavailable. Please try again.' });
+    }
+  });
+
+  app.post('/api/auth/owner-pin-login', async (req, res) => {
+    const ipKey = extractClientIpKey(req.header('x-forwarded-for'), req.ip);
+    const rl = await enforceRateLimit(`auth:owner-pin:${ipKey}`, 20, 300, { failClosedInProd: true });
+    if (rl.unavailable) return res.status(503).json({ error: 'Security rate limiter unavailable.' });
+    if (!rl.allowed) return res.status(429).json({ error: `Too many attempts. Try again in ${rl.retryAfterSec}s.` });
+    const phone = normalizePhoneToE164(String(req.body?.phone ?? ''));
+    const pin = req.body?.pin;
+    if (!phone.ok || !isValidOwnerPin(pin)) {
+      return res.status(401).json({ error: 'Phone number or PIN is incorrect.' });
+    }
+    try {
+      const result = await ownerPinLogin(phone.e164, pin);
+      if (result.ok) {
+        setSessionCookie(res, signSessionToken(result.user), req);
+        return res.json({ authenticated: true, user: result.user });
+      }
+      if (result.reason === 'LOCKED') {
+        return res.status(429).json({
+          error: 'Too many wrong PINs. This account is locked for 15 minutes. Ask the Founder for a new link if you forgot it.',
+        });
+      }
+      return res.status(401).json({ error: 'Phone number or PIN is incorrect.' });
+    } catch (err) {
+      console.error('Owner PIN login failed:', err);
+      return res.status(503).json({ error: 'Login is unavailable right now. Please try again.' });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Salon owner onboarding: Founder invite link -> owner sets a 6-digit PIN -> phone + PIN login.
+  // ---------------------------------------------------------------------------
+  const ownerInviteOrigin = (req: express.Request): string => {
+    const proto = String(req.header('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
+    const host = String(req.header('x-forwarded-host') || req.header('host') || '').split(',')[0].trim();
+    if (!/^https?$/.test(proto) || !/^[a-z0-9.-]+(:\d{1,5})?$/i.test(host)) return '';
+    return `${proto}://${host}`;
+  };
+
+  app.post('/api/founder/owner-invites', requireAuth, requireRole('FOUNDER'), async (req: AuthenticatedRequest, res) => {
+    const salonId = sanitizePlainText(req.body?.salonId, 80);
+    const ownerName = sanitizePlainText(req.body?.ownerName, 120);
+    const phone = normalizePhoneToE164(String(req.body?.ownerPhone ?? ''));
+    if (!salonId || !ownerName || !phone.ok) {
+      return res.status(400).json({ error: 'Salon, owner name and a valid mobile number (with country code) are required.' });
+    }
+    try {
+      const invite = await createOwnerInvite({
+        founder: req.authUser!,
+        salonId,
+        ownerName,
+        ownerPhoneE164: phone.e164,
+      });
+      const origin = ownerInviteOrigin(req);
+      return res.json({
+        ok: true,
+        inviteUrl: `${origin}/owner-join/${invite.token}`,
+        expiresAt: invite.expiresAt.toISOString(),
+      });
+    } catch (err) {
+      if (err instanceof OwnerAccessError) {
+        const status = err.code === 'FORBIDDEN' ? 403 : err.code === 'SALON_NOT_FOUND' ? 404 : 400;
+        return res.status(status).json({ error: err.message });
+      }
+      console.error('Failed to create owner invite:', err);
+      return res.status(503).json({ error: 'Owner invites are unavailable right now.' });
+    }
+  });
+
+  app.get('/api/owner-invites/:token', async (req, res) => {
+    const ipKey = extractClientIpKey(req.header('x-forwarded-for'), req.ip);
+    const rl = await enforceRateLimit(`owner-invite:inspect:${ipKey}`, 30, 300, { failClosedInProd: true });
+    if (rl.unavailable) return res.status(503).json({ error: 'Security rate limiter unavailable.' });
+    if (!rl.allowed) return res.status(429).json({ error: `Too many attempts. Try again in ${rl.retryAfterSec}s.` });
+    const token = req.params.token;
+    if (!isPlausibleInviteToken(token)) {
+      return res.status(404).json({ error: 'This invite link is invalid or has expired.' });
+    }
+    try {
+      const summary = await inspectOwnerInvite(token);
+      if (!summary) return res.status(404).json({ error: 'This invite link is invalid or has expired.' });
+      return res.json({ ok: true, salonName: summary.salonName, ownerName: summary.ownerName });
+    } catch (err) {
+      console.error('Failed to inspect owner invite:', err);
+      return res.status(503).json({ error: 'Invite service unavailable. Please try again.' });
+    }
+  });
+
+  app.post('/api/owner-invites/:token/redeem', async (req, res) => {
+    const ipKey = extractClientIpKey(req.header('x-forwarded-for'), req.ip);
+    const rl = await enforceRateLimit(`owner-invite:redeem:${ipKey}`, 10, 300, { failClosedInProd: true });
+    if (rl.unavailable) return res.status(503).json({ error: 'Security rate limiter unavailable.' });
+    if (!rl.allowed) return res.status(429).json({ error: `Too many attempts. Try again in ${rl.retryAfterSec}s.` });
+    const token = req.params.token;
+    const pin = req.body?.pin;
+    if (!isPlausibleInviteToken(token)) {
+      return res.status(404).json({ error: 'This invite link is invalid or has expired.' });
+    }
+    if (!isValidOwnerPin(pin)) {
+      return res.status(400).json({ error: 'Your PIN must be exactly 6 digits.' });
+    }
+    if (isWeakOwnerPin(pin)) {
+      return res.status(400).json({ error: 'That PIN is too easy to guess. Choose a different 6 digits.' });
+    }
+    try {
+      const user = await redeemOwnerInvite(token, pin);
+      setSessionCookie(res, signSessionToken(user), req);
+      return res.json({ authenticated: true, user });
+    } catch (err) {
+      if (err instanceof OwnerAccessError) {
+        const status = err.code === 'INVITE_INVALID' ? 404 : 409;
+        return res.status(status).json({ error: err.message });
+      }
+      console.error('Failed to redeem owner invite:', err);
+      return res.status(503).json({ error: 'Invite service unavailable. Please try again.' });
+    }
+  });
+
+  app.post('/api/auth/owner-pin-login', async (req, res) => {
+    const ipKey = extractClientIpKey(req.header('x-forwarded-for'), req.ip);
+    const rl = await enforceRateLimit(`auth:owner-pin:${ipKey}`, 20, 300, { failClosedInProd: true });
+    if (rl.unavailable) return res.status(503).json({ error: 'Security rate limiter unavailable.' });
+    if (!rl.allowed) return res.status(429).json({ error: `Too many attempts. Try again in ${rl.retryAfterSec}s.` });
+    const phone = normalizePhoneToE164(String(req.body?.phone ?? ''));
+    const pin = req.body?.pin;
+    if (!phone.ok || !isValidOwnerPin(pin)) {
+      return res.status(401).json({ error: 'Phone number or PIN is incorrect.' });
+    }
+    try {
+      const result = await ownerPinLogin(phone.e164, pin);
+      if (result.ok) {
+        setSessionCookie(res, signSessionToken(result.user), req);
+        return res.json({ authenticated: true, user: result.user });
+      }
+      if (result.reason === 'LOCKED') {
+        return res.status(429).json({
+          error: 'Too many wrong PINs. This account is locked for 15 minutes. Ask the Founder for a new link if you forgot it.',
+        });
+      }
+      return res.status(401).json({ error: 'Phone number or PIN is incorrect.' });
+    } catch (err) {
+      console.error('Owner PIN login failed:', err);
+      return res.status(503).json({ error: 'Login is unavailable right now. Please try again.' });
+    }
   });
 
   // WebAuthn Mobile Biometric Challenge (Thumb / Face ID)
