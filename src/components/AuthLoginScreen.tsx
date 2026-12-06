@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { OwnerPinLogin } from './OwnerPinLogin';
 import {
   ArrowRight,
   KeyRound,
@@ -319,6 +320,8 @@ export const AuthLoginScreen: React.FC<AuthLoginScreenProps> = ({
             </form>
           )}
         </section>
+
+        {step === 'IDENTIFIER' && <OwnerPinLogin onAuthenticated={onAuthenticated} />}
 
         {/* Zero-Privilege New Salon Owner Self-Onboarding & PWA Installation Entry */}
         {step === 'IDENTIFIER' && onStartSelfOnboarding && (

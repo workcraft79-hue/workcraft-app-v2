@@ -58,6 +58,8 @@ import {
   NotificationsDrawer,
 } from './components/Modals';
 import { CustomerBookingFlow } from './components/CustomerBookingFlow';
+import { OwnerJoinPage } from './components/OwnerJoinPage';
+import { FounderOwnerInvitePanel } from './components/FounderOwnerInvitePanel';
 import { PublicSalonDealPage } from './components/PublicSalonDealPage';
 import { MyBookingPage } from './components/MyBookingPage';
 import type { AdAttributionChannel } from './types/concierge';
@@ -95,6 +97,7 @@ function getInitialRouteIntent(customHref?: string) {
       publicBookingToken: null as string | null,
       publicDealRoute: null as { salonCode: string; dealId: string } | null,
       publicFlowRoute: null as { salonCode: string; dealId: string | null; cToken?: string } | null,
+      ownerJoinToken: null as string | null,
     };
   }
   const url = customHref
@@ -153,6 +156,8 @@ function getInitialRouteIntent(customHref?: string) {
   } catch {
     sessionOnboardingLocked = false;
   }
+  const ownerJoinMatch = pathname.match(/^\/owner-join\/([A-Za-z0-9_-]+)$/);
+  const ownerJoinToken = ownerJoinMatch ? ownerJoinMatch[1] : null;
   return {
     isAgentInviteRoute: pathname === '/enroll/agent',
     inviteTokenParam,
@@ -162,6 +167,7 @@ function getInitialRouteIntent(customHref?: string) {
     publicBookingToken,
     publicDealRoute,
     publicFlowRoute,
+    ownerJoinToken,
   };
 }
 
@@ -849,6 +855,9 @@ export default function App() {
         ];
 
   const publicIntent = getInitialRouteIntent(clientLocationHref);
+  if (publicIntent.ownerJoinToken) {
+    return <OwnerJoinPage token={publicIntent.ownerJoinToken} />;
+  }
   if (publicIntent.publicBookingToken) {
     return (
       <MyBookingPage
@@ -2089,6 +2098,7 @@ export default function App() {
           </div>
         </div>
       )}
+      {authUser.userRole === 'FOUNDER' && <FounderOwnerInvitePanel />}
     </main>
   );
 }

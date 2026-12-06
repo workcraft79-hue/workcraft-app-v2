@@ -136,10 +136,16 @@ export async function createOwnerInvite(params: {
   const actor = derivePgActorFromAuthUser(params.founder);
   try {
     const inviteId = await withPgTransaction(actor, async (client) => {
+      // The Founder may type either the salon code or the internal salon id.
+      const found = await client.query<{ id: string }>(
+        'SELECT id FROM public.salons WHERE id = $1 OR public_code = $1 LIMIT 1',
+        [params.salonId]
+      );
+      if (!found.rows[0]) throw new OwnerAccessError('SALON_NOT_FOUND', 'Salon not found.');
       const res = await client.query<{ id: string }>(
         'SELECT public.create_owner_invite($1, $2, $3, $4, $5, $6) AS id',
         [
-          params.salonId,
+          found.rows[0].id,
           params.ownerName,
           params.ownerPhoneE164,
           hashInviteToken(token),
