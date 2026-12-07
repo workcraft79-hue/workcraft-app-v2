@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { AuthUser } from '../types/auth';
 import { WATERMARK_URL } from '../data/portalData';
+import { OwnerPinLogin } from './OwnerPinLogin';
 
 export const FOUNDER_BIOMETRIC_STORAGE_KEY = 'wcl_founder_biometric_v1';
 
@@ -609,6 +610,15 @@ export const FounderUnlockGate: React.FC<FounderUnlockGateProps> = ({ onUnlocked
           <div className="rounded-xl border border-[#da3633] bg-[#4C1C1D] px-3.5 py-2.5 text-xs font-mono font-bold text-[#F85149] break-words [overflow-wrap:break-word]">
             {errorMsg}
           </div>
+        )}
+
+        {portalMode === 'OWNER_OR_AGENT' && !challengeId && (
+          <>
+            <OwnerPinLogin onAuthenticated={(user) => onUnlocked(user, 'PIN')} />
+            <p className="text-center text-[10px] font-mono font-bold uppercase tracking-wider text-[#8B949E]">
+              Field agent? Request a sign-in code instead
+            </p>
+          </>
         )}
 
         {portalMode === 'OWNER_OR_AGENT' ? (
