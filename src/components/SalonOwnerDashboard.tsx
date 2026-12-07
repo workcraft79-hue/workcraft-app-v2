@@ -58,6 +58,7 @@ import { PortalCard } from './PortalCard';
 import { BroadcastTab } from './Tabs/BroadcastTab';
 import { SalonWindowPosterPdf } from './SalonWindowPosterPdf';
 import QRCode from 'qrcode';
+import { detectSpokenBookingEvents } from '../lib/bookingVoiceEvents';
 import { SalonRetentionSettingsPanel } from './SalonRetentionSettingsPanel';
 import { VoiceRecorder, type RecordedOpusClip, type VoiceRecorderHandle } from './VoiceRecorder';
 import {
@@ -4124,10 +4125,17 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
     return () => window.clearInterval(interval);
   }, [currentSalon.id, isFounderInspector]);
 
+  // Spoken alerts for customer bookings. The newest announcer is kept in a ref so every database check
+  // speaks with the owner's current language and mute settings.
+  const announceInboundEventLoudlyRef = useRef(announceInboundEventLoudly);
+  announceInboundEventLoudlyRef.current = announceInboundEventLoudly;
+  const previousBookingsByIdRef = useRef<Map<string, BookingRecord> | null>(null);
+
   // PostgreSQL is the source of truth for customer QR/web bookings shown in the salon queue.
   useEffect(() => {
     if (isFounderInspector) return;
     let cancelled = false;
+    previousBookingsByIdRef.current = null;
     const loadBookings = async () => {
       try {
         const res = await fetch(`/api/salons/${encodeURIComponent(currentSalon.id)}/bookings`, {
@@ -4162,6 +4170,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
         if (cancelled || !data.ok || !Array.isArray(data.bookings)) return;
 
         const auditRows = Array.isArray(data.auditLog) ? data.auditLog : [];
+        let customerEventCount = 0;
         if (!hasHydratedBookingAuditRef.current) {
           auditRows.forEach((entry) => seenBookingAuditIdsRef.current.add(entry.id));
           hasHydratedBookingAuditRef.current = true;
@@ -4173,6 +4182,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
               !seenBookingAuditIdsRef.current.has(entry.id)
           );
           auditRows.forEach((entry) => seenBookingAuditIdsRef.current.add(entry.id));
+          customerEventCount = newCustomerEvents.length;
           if (newCustomerEvents.length > 0) {
             const latest = newCustomerEvents[0];
             setMaintToast(`Customer booking update · ${latest.note}`);
@@ -4218,6 +4228,34 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
             status,
           };
         });
+        // Read new customer bookings, reschedules and cancellations aloud (never on the first check,
+        // and only when the customer caused a change).
+        const rawOffsetById = new Map(
+          data.bookings.map((b) => [b.bookingRef || b.id, Number(b.timezoneOffsetHours || 0)] as const)
+        );
+        const spokenEvents =
+          customerEventCount > 0
+            ? detectSpokenBookingEvents(previousBookingsByIdRef.current, nextBookings, (b) =>
+                new Date(Date.now() + (rawOffsetById.get(b.id) || 0) * 3600000).toISOString().slice(0, 10)
+              )
+            : [];
+        previousBookingsByIdRef.current = new Map(nextBookings.map((b) => [b.id, b]));
+        spokenEvents.slice(0, 3).forEach((event, index) => {
+          window.setTimeout(() => {
+            if (cancelled) return;
+            announceInboundEventLoudlyRef.current({
+              eventType: event.eventType,
+              clientName: event.booking.clientName,
+              clientPhone: event.booking.phone,
+              clientLang: 'en',
+              barberName: event.booking.barberName,
+              servicesText: event.booking.service,
+              timeSlot: event.spokenTime,
+              rawBody: '',
+            });
+          }, index * 9000);
+        });
+
         setBookings(nextBookings);
       } catch {
         // Keep the last verified database snapshot; do not replace it with demo data.
