@@ -5929,7 +5929,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
             )}
           </section>
 
-          <OwnerReviewFeedbackCard salonId={currentSalon.id} />
+          <OwnerReviewFeedbackCard salonId={currentSalon.id} lang={ownerLang} />
 
           {/* RECENT QR REGISTRATIONS · OWNER-INITIATED WHATSAPP LINK DELIVERY */}
           <section
