@@ -109,8 +109,13 @@ import {
   assertProductionDatabaseReady,
   createPublicFlowSalonActor,
   derivePgActorFromAuthUser,
+  getPendingReviewFromPostgres,
+  isPostgresConfigured,
+  listReviewFeedbackFromPostgres,
   listSalonBookingsFromPostgres,
+  recordReviewResponseInPostgres,
   syncSalonServicesInPostgres,
+  type ReviewAction,
   syncSalonStylistsInPostgres,
 } from './postgresRepo.js';
 import {
@@ -2112,6 +2117,110 @@ export function createApiApp(port = 3000): express.Express {
   });
 
   // Signed Expiring & Revocable "My Booking" Portal (/b/:token)
+  // ---- Review requests: rating card for a returning customer (Google link goes to everyone) ----
+  const resolveReviewClientId = (req: express.Request, salonCode: string, salonId: string): string => {
+    const queryToken = typeof req.query.c === 'string' ? req.query.c.trim() : '';
+    const cookieToken = parseCookieHeader(req.header('cookie'))[getCustomerCookieName(salonCode)] || '';
+    const token = queryToken || cookieToken;
+    if (!token) return '';
+    return verifyCustomerRecognizeToken(token, salonId)?.clientId || '';
+  };
+
+  app.get('/api/public/salons/:salonCode/pending-review', async (req, res) => {
+    try {
+      const ipKey = extractClientIpKey(req.header('x-forwarded-for'), req.ip);
+      const rl = await enforceRateLimit(`pub:rvget:${ipKey}`, 60, 60);
+      if (!rl.allowed) {
+        return res.status(429).json({ ok: false, error: 'Too many requests.' });
+      }
+      const salonCode = sanitizePlainText(req.params.salonCode, 60);
+      const salonId = await resolveSalonIdByPublicCodeAsync(salonCode);
+      if (!salonId) {
+        return res.status(404).json({ ok: false, error: 'Salon booking link not found.' });
+      }
+      const clientId = resolveReviewClientId(req, salonCode, salonId);
+      if (!clientId || !isPostgresConfigured()) {
+        return res.json({ ok: true, pending: null });
+      }
+      const pending = await getPendingReviewFromPostgres(salonCode, clientId);
+      return res.json({ ok: true, pending });
+    } catch (err) {
+      if (err instanceof PgContextError) {
+        return res.status(403).json({ ok: false, error: err.message });
+      }
+      console.error('Pending review lookup error:', err);
+      return res.status(500).json({ ok: false, error: 'Failed to load review request.' });
+    }
+  });
+
+  app.post('/api/public/salons/:salonCode/review', async (req, res) => {
+    try {
+      const ipKey = extractClientIpKey(req.header('x-forwarded-for'), req.ip);
+      const rl = await enforceRateLimit(`pub:rvpost:${ipKey}`, 20, 60);
+      if (!rl.allowed) {
+        return res.status(429).json({ ok: false, error: 'Too many requests. Please wait.' });
+      }
+      const action = sanitizePlainText(req.body?.action, 20).toUpperCase();
+      if (!['RATE', 'SKIP', 'DIDNT_VISIT', 'GOOGLE_CLICK'].includes(action)) {
+        return res.status(400).json({ ok: false, error: 'Unknown action.' });
+      }
+      const rating = Number(req.body?.rating);
+      if (action === 'RATE' && !(Number.isInteger(rating) && rating >= 1 && rating <= 5)) {
+        return res.status(400).json({ ok: false, error: 'Rating must be 1 to 5.' });
+      }
+      const salonCode = sanitizePlainText(req.params.salonCode, 60);
+      const salonId = await resolveSalonIdByPublicCodeAsync(salonCode);
+      if (!salonId) {
+        return res.status(404).json({ ok: false, error: 'Salon booking link not found.' });
+      }
+      const clientId = resolveReviewClientId(req, salonCode, salonId);
+      if (!clientId) {
+        return res.status(401).json({ ok: false, error: 'Open your personal booking link to rate your visit.' });
+      }
+      const result = await recordReviewResponseInPostgres({
+        publicCode: salonCode,
+        clientId,
+        bookingId: sanitizePlainText(req.body?.bookingId, 60),
+        action: action as ReviewAction,
+        rating: action === 'RATE' ? rating : undefined,
+        feedback: sanitizePlainText(req.body?.feedback, 600),
+      });
+      if (!result.ok) {
+        return res.status(result.statusCode).json({ ok: false, error: result.error });
+      }
+      return res.json({ ok: true });
+    } catch (err) {
+      if (err instanceof PgContextError) {
+        return res.status(403).json({ ok: false, error: err.message });
+      }
+      console.error('Review submit error:', err);
+      return res.status(500).json({ ok: false, error: 'Failed to save your rating.' });
+    }
+  });
+
+  app.get(
+    '/api/salons/:salonId/review-feedback',
+    requireAuth,
+    requireSalonTenantAccess(false),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const { salonId } = req.params;
+        const actor = derivePgActorFromAuthUser(req.authUser!, { targetSalonId: salonId });
+        const data = await listReviewFeedbackFromPostgres(salonId, actor);
+        if (!data) {
+          return res.status(503).json({ ok: false, error: 'Feedback database is unavailable.' });
+        }
+        return res.json({ ok: true, ...data });
+      } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ ok: false, error: err.message });
+        }
+        console.error('Failed to list review feedback:', err);
+        return res.status(500).json({ ok: false, error: 'Failed to load feedback.' });
+      }
+    }
+  );
+
   app.get('/api/public/bookings/:token', async (req, res) => {
     try {
       const ipKey = extractClientIpKey(req.header('x-forwarded-for'), req.ip);

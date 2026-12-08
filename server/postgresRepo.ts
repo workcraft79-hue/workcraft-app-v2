@@ -3235,3 +3235,230 @@ export async function seedStagingSalonInPostgres(params: {
 }
 
 
+
+// ---------------------------------------------------------------------------
+// Review requests (migration 007): rating card for a returning customer.
+// The Google review link is offered to EVERY customer; stars never decide who sees it.
+// ---------------------------------------------------------------------------
+const REVIEW_GRACE_MINS_AFTER_END = 15;
+const REVIEW_WINDOW_DAYS = 14;
+const REVIEW_MAX_SKIPS = 2;
+const REVIEW_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export interface PgPendingReview {
+  bookingId: string;
+  bookingRef: string;
+  salonName: string;
+  serviceSummary: string;
+  stylistName: string;
+  visitEndedAt: string;
+  googleReviewUrl: string;
+}
+
+export type ReviewAction = 'RATE' | 'SKIP' | 'DIDNT_VISIT' | 'GOOGLE_CLICK';
+
+export interface PgReviewFeedbackItem {
+  bookingId: string;
+  bookingRef: string;
+  rating: number;
+  feedbackText: string;
+  ratedAt: string;
+  clientName: string;
+  clientPhone: string;
+  clickedGoogle: boolean;
+}
+
+async function withPublicClientReviewScope<T>(
+  publicCode: string,
+  clientId: string,
+  fn: (client: PoolClient, salonId: string) => Promise<T>
+): Promise<T | null> {
+  if (!getPgPool()) return null;
+  return await withPgTransaction(createPublicFlowLookupActor(), async (client) => {
+    await setPublicFlowScopedGucs(client, { publicCode });
+    const salonRes = await client.query<{ id: string }>(
+      'SELECT id FROM salons WHERE public_code = $1 LIMIT 1',
+      [publicCode]
+    );
+    if (salonRes.rows.length === 0) return null;
+    const salonId = salonRes.rows[0].id;
+    await narrowPublicFlowSalonContext(client, salonId);
+    await setPublicFlowScopedGucs(client, { clientId });
+    return await fn(client, salonId);
+  });
+}
+
+/** The customer's latest finished visit, if it still needs a rating. Only that one visit is considered. */
+export async function getPendingReviewFromPostgres(
+  publicCode: string,
+  clientId: string
+): Promise<PgPendingReview | null> {
+  const out = await withPublicClientReviewScope(publicCode, clientId, async (client, salonId) => {
+    const res = await client.query<{
+      id: string;
+      booking_ref: string;
+      services_snapshot: unknown;
+      stylist_name: string | null;
+      ends_at: string | Date;
+      google_review_url: string | null;
+      salon_name: string;
+    }>(
+      `WITH last_visit AS (
+         SELECT b.id, b.booking_ref, b.services_snapshot, b.stylist_id, b.ends_at
+         FROM bookings b
+         WHERE b.salon_id = $1 AND b.client_id = $2
+           AND b.status NOT IN ('CANCELED', 'NO_SHOW')
+           AND (b.status = 'COMPLETED' OR b.ends_at + ($3::int * INTERVAL '1 minute') < NOW())
+         ORDER BY b.ends_at DESC
+         LIMIT 1
+       )
+       SELECT lv.id, lv.booking_ref, lv.services_snapshot, st.name AS stylist_name, lv.ends_at,
+              s.google_review_url, s.salon_name
+       FROM last_visit lv
+       JOIN salons s ON s.id = $1
+       LEFT JOIN stylists st ON st.id = lv.stylist_id
+       LEFT JOIN reviews_log r ON r.booking_id = lv.id
+       WHERE lv.ends_at > NOW() - ($4::int * INTERVAL '1 day')
+         AND (r.id IS NULL OR (r.rated_at IS NULL AND r.didnt_visit = FALSE AND r.skip_count < $5))`,
+      [salonId, clientId, REVIEW_GRACE_MINS_AFTER_END, REVIEW_WINDOW_DAYS, REVIEW_MAX_SKIPS]
+    );
+    if (res.rows.length === 0) return null;
+    const row = res.rows[0];
+    const names = Array.isArray(row.services_snapshot)
+      ? (row.services_snapshot as Array<{ name?: string }>)
+          .map((s) => String(s?.name || '').trim())
+          .filter(Boolean)
+      : [];
+    return {
+      bookingId: row.id,
+      bookingRef: row.booking_ref,
+      salonName: row.salon_name,
+      serviceSummary: names.join(', '),
+      stylistName: row.stylist_name || '',
+      visitEndedAt: new Date(row.ends_at).toISOString(),
+      googleReviewUrl: row.google_review_url || '',
+    } satisfies PgPendingReview;
+  });
+  return out ?? null;
+}
+
+export async function recordReviewResponseInPostgres(params: {
+  publicCode: string;
+  clientId: string;
+  bookingId: string;
+  action: ReviewAction;
+  rating?: number;
+  feedback?: string;
+}): Promise<{ ok: true } | { ok: false; statusCode: number; error: string }> {
+  if (!getPgPool()) {
+    return { ok: false, statusCode: 503, error: 'Database is not configured.' };
+  }
+  if (!REVIEW_UUID_RE.test(params.bookingId)) {
+    return { ok: false, statusCode: 400, error: 'Invalid booking.' };
+  }
+  const feedback = (params.feedback || '').slice(0, 600);
+  const result = await withPublicClientReviewScope(
+    params.publicCode,
+    params.clientId,
+    async (client, salonId) => {
+      const bk = await client.query<{ id: string; google_review_url: string | null }>(
+        `SELECT b.id, s.google_review_url
+         FROM bookings b JOIN salons s ON s.id = b.salon_id
+         WHERE b.id = $1::uuid AND b.salon_id = $2 AND b.client_id = $3
+           AND b.status NOT IN ('CANCELED', 'NO_SHOW')
+         LIMIT 1`,
+        [params.bookingId, salonId, params.clientId]
+      );
+      if (bk.rows.length === 0) {
+        return { ok: false as const, statusCode: 404, error: 'Visit not found.' };
+      }
+      const url = bk.rows[0].google_review_url || '';
+      if (params.action === 'RATE') {
+        await client.query(
+          `INSERT INTO reviews_log (salon_id, booking_id, review_url, rating, feedback_text, rated_at, didnt_visit)
+           VALUES ($1, $2::uuid, $3, $4, $5, NOW(), FALSE)
+           ON CONFLICT (booking_id) DO UPDATE
+             SET rating = EXCLUDED.rating, feedback_text = EXCLUDED.feedback_text,
+                 rated_at = NOW(), didnt_visit = FALSE, updated_at = NOW()`,
+          [salonId, params.bookingId, url, params.rating, feedback]
+        );
+      } else if (params.action === 'SKIP') {
+        await client.query(
+          `INSERT INTO reviews_log (salon_id, booking_id, review_url, skip_count)
+           VALUES ($1, $2::uuid, $3, 1)
+           ON CONFLICT (booking_id) DO UPDATE
+             SET skip_count = reviews_log.skip_count + 1, updated_at = NOW()`,
+          [salonId, params.bookingId, url]
+        );
+      } else if (params.action === 'DIDNT_VISIT') {
+        await client.query(
+          `INSERT INTO reviews_log (salon_id, booking_id, review_url, didnt_visit)
+           VALUES ($1, $2::uuid, $3, TRUE)
+           ON CONFLICT (booking_id) DO UPDATE SET didnt_visit = TRUE, updated_at = NOW()`,
+          [salonId, params.bookingId, url]
+        );
+      } else {
+        await client.query(
+          `INSERT INTO reviews_log (salon_id, booking_id, review_url, clicked_at)
+           VALUES ($1, $2::uuid, $3, NOW())
+           ON CONFLICT (booking_id) DO UPDATE
+             SET clicked_at = COALESCE(reviews_log.clicked_at, NOW()), updated_at = NOW()`,
+          [salonId, params.bookingId, url]
+        );
+      }
+      return { ok: true as const };
+    }
+  );
+  return result ?? { ok: false, statusCode: 404, error: 'Salon not found.' };
+}
+
+/** Owner view: private ratings and comments, newest first, plus the average over everything rated. */
+export async function listReviewFeedbackFromPostgres(
+  salonId: string,
+  actor: PgActorContext
+): Promise<{ items: PgReviewFeedbackItem[]; count: number; average: number | null } | null> {
+  assertOwnerOrFounderActor(actor, salonId, 'listReviewFeedback');
+  if (!getPgPool()) return null;
+  return await withPgTransaction(actor, async (client) => {
+    const itemsRes = await client.query<{
+      booking_id: string;
+      booking_ref: string;
+      rating: number;
+      feedback_text: string;
+      rated_at: string | Date;
+      client_name: string | null;
+      client_phone: string | null;
+      clicked_at: string | Date | null;
+    }>(
+      `SELECT r.booking_id, b.booking_ref, r.rating, r.feedback_text, r.rated_at,
+              c.name AS client_name, COALESCE(NULLIF(c.phone_e164, ''), c.phone) AS client_phone,
+              r.clicked_at
+       FROM reviews_log r
+       JOIN bookings b ON b.id = r.booking_id AND b.salon_id = r.salon_id
+       LEFT JOIN clients c ON c.id = b.client_id
+       WHERE r.salon_id = $1 AND r.rated_at IS NOT NULL
+       ORDER BY r.rated_at DESC
+       LIMIT 50`,
+      [salonId]
+    );
+    const sumRes = await client.query<{ n: string; avg: string | null }>(
+      `SELECT COUNT(*)::text AS n, AVG(rating)::numeric(4,2)::text AS avg
+       FROM reviews_log WHERE salon_id = $1 AND rated_at IS NOT NULL`,
+      [salonId]
+    );
+    return {
+      items: itemsRes.rows.map((r) => ({
+        bookingId: r.booking_id,
+        bookingRef: r.booking_ref,
+        rating: Number(r.rating),
+        feedbackText: r.feedback_text || '',
+        ratedAt: new Date(r.rated_at).toISOString(),
+        clientName: r.client_name || '',
+        clientPhone: r.client_phone || '',
+        clickedGoogle: Boolean(r.clicked_at),
+      })),
+      count: Number(sumRes.rows[0]?.n || 0),
+      average: sumRes.rows[0]?.avg ? Number(sumRes.rows[0].avg) : null,
+    };
+  });
+}

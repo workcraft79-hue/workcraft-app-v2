@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ReviewPromptCard } from './ReviewPromptCard';
 import {
   AlertCircle,
   BadgeCheck,
@@ -1681,6 +1682,9 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
 
   return (
     <div className={containerClass} dir={dir}>
+      {!isDemo && config.returningClient && effectiveSalonCode && (
+        <ReviewPromptCard salonCode={effectiveSalonCode} cToken={cToken} lang={activeLang} />
+      )}
       <div
         className={`w-full max-w-md flex flex-col bg-[#161B22] ${
           standalone

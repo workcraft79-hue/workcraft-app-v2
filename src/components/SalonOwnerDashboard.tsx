@@ -58,6 +58,7 @@ import { PortalCard } from './PortalCard';
 import { BroadcastTab } from './Tabs/BroadcastTab';
 import { SalonWindowPosterPdf } from './SalonWindowPosterPdf';
 import QRCode from 'qrcode';
+import { OwnerReviewFeedbackCard } from './OwnerReviewFeedbackCard';
 import { detectSpokenBookingEvents } from '../lib/bookingVoiceEvents';
 import { SalonRetentionSettingsPanel } from './SalonRetentionSettingsPanel';
 import { VoiceRecorder, type RecordedOpusClip, type VoiceRecorderHandle } from './VoiceRecorder';
@@ -5927,6 +5928,8 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
               </div>
             )}
           </section>
+
+          <OwnerReviewFeedbackCard salonId={currentSalon.id} />
 
           {/* RECENT QR REGISTRATIONS · OWNER-INITIATED WHATSAPP LINK DELIVERY */}
           <section
