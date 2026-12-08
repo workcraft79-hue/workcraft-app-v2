@@ -30,6 +30,17 @@ import {
 } from '../server/postgresRepo.js';
 import { canonicalPhoneKey, normalizePhoneToE164 } from '../server/security.js';
 
+// Booking dates must always be in the future, so they are computed from "now" instead of hard-coded.
+// Same weekdays as the original fixtures (Tuesday and Wednesday) so opening-hours rules stay identical.
+function upcomingWeekday(weekday: number, minDaysAhead = 2): string {
+  const d = new Date(Date.now() + minDaysAhead * 86_400_000);
+  while (d.getUTCDay() !== weekday) d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+}
+const BOOKING_DAY_TUE = upcomingWeekday(2);
+const BOOKING_DAY_WED = upcomingWeekday(3);
+
+
 interface MockSalon {
   id: string;
   public_code: string;
@@ -1015,7 +1026,7 @@ test('Public availability requires an active selected service', async () => {
   setPgPoolOverrideForTests(mock.pool);
   const srv = await startTestServer();
   try {
-    const url = `${srv.baseUrl}/api/public/salons/wc_7k9m2p4x8q2a/availability?date=2026-12-08&durationMins=10`;
+    const url = `${srv.baseUrl}/api/public/salons/wc_7k9m2p4x8q2a/availability?date=${BOOKING_DAY_TUE}&durationMins=10`;
     const missingService = await fetch(url);
     assert.equal(missingService.status, 400);
 
@@ -1135,7 +1146,7 @@ test('Query 5 & 6: missing stylist row returns DB_UNAVAILABLE, while staging see
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           serviceIds: [emptyMock.state.services[0].id],
-          appointmentDate: '2026-12-08',
+          appointmentDate: BOOKING_DAY_TUE,
           timeSlot: '02:00 PM',
           barberName: 'Master Aslam',
           countryCode: '+971',
@@ -1372,7 +1383,7 @@ test('Service catalogue authority: booking rejects stale/inactive/deleted PG ser
     // 3. Stale local-only service rejected even when present in local memory
     const staleRes = await createCustomerFlowBooking('1', {
       serviceIds: ['s1'],
-      appointmentDate: '2026-12-08',
+      appointmentDate: BOOKING_DAY_TUE,
       timeSlot: '02:00 PM',
       barberName: 'Master Aslam',
       countryCode: '+971',
@@ -1388,7 +1399,7 @@ test('Service catalogue authority: booking rejects stale/inactive/deleted PG ser
     // 3b. Partial mix of valid PG ID + stale ID is also rejected
     const partialStaleRes = await createCustomerFlowBooking('1', {
       serviceIds: [sharedPgId, 's1'],
-      appointmentDate: '2026-12-08',
+      appointmentDate: BOOKING_DAY_TUE,
       timeSlot: '02:00 PM',
       barberName: 'Master Aslam',
       countryCode: '+971',
@@ -1400,7 +1411,7 @@ test('Service catalogue authority: booking rejects stale/inactive/deleted PG ser
     // 6. Inactive or deleted PG service is rejected
     const inactiveRes = await createCustomerFlowBooking('1', {
       serviceIds: [inactivePgId],
-      appointmentDate: '2026-12-08',
+      appointmentDate: BOOKING_DAY_TUE,
       timeSlot: '02:00 PM',
       barberName: 'Master Aslam',
       countryCode: '+971',
@@ -1411,7 +1422,7 @@ test('Service catalogue authority: booking rejects stale/inactive/deleted PG ser
 
     const deletedRes = await createCustomerFlowBooking('1', {
       serviceIds: ['00000000-0000-4000-a000-999999999999'],
-      appointmentDate: '2026-12-08',
+      appointmentDate: BOOKING_DAY_TUE,
       timeSlot: '02:00 PM',
       barberName: 'Master Aslam',
       countryCode: '+971',
@@ -1423,7 +1434,7 @@ test('Service catalogue authority: booking rejects stale/inactive/deleted PG ser
     // 4 & 5. Valid PG service ID succeeds using PG price (1250), duration (50), and buffer (10 -> 60 total)
     const okRes = await createCustomerFlowBooking('1', {
       serviceIds: [sharedPgId],
-      appointmentDate: '2026-12-08',
+      appointmentDate: BOOKING_DAY_TUE,
       timeSlot: '02:00 PM',
       barberName: 'Master Aslam',
       countryCode: '+971',
@@ -1458,7 +1469,7 @@ test('Service catalogue authority: booking rejects stale/inactive/deleted PG ser
   try {
     const missingSnapRes = await createCustomerFlowBooking('1', {
       serviceIds: [sharedPgId],
-      appointmentDate: '2026-12-08',
+      appointmentDate: BOOKING_DAY_TUE,
       timeSlot: '03:00 PM',
       barberName: 'Master Aslam',
       countryCode: '+971',
@@ -1488,7 +1499,7 @@ test('Service catalogue authority: booking rejects stale/inactive/deleted PG ser
   try {
     const failRes = await createCustomerFlowBooking('1', {
       serviceIds: [sharedPgId],
-      appointmentDate: '2026-12-08',
+      appointmentDate: BOOKING_DAY_TUE,
       timeSlot: '03:00 PM',
       barberName: 'Master Aslam',
       countryCode: '+971',
@@ -1525,7 +1536,7 @@ test('Service catalogue authority: booking rejects stale/inactive/deleted PG ser
   assert.equal(localCfg.services.some((s) => s.id === 'local-cut-1'), true);
   const localAvail = await getAvailableSlotsAndBarbers({
     salonId: '1',
-    date: '2026-12-09',
+    date: BOOKING_DAY_WED,
     durationMins: 35,
     serviceIds: ['local-cut-1'],
     actor: createPublicFlowSalonActor('1'),
@@ -1535,7 +1546,7 @@ test('Service catalogue authority: booking rejects stale/inactive/deleted PG ser
   const openLocalBarber = openLocalSlot.barbers.find((b) => b.available)!;
   const localBookRes = await createCustomerFlowBooking('1', {
     serviceIds: ['local-cut-1'],
-    appointmentDate: '2026-12-09',
+    appointmentDate: BOOKING_DAY_WED,
     timeSlot: openLocalSlot.timeSlot,
     barberName: openLocalBarber.name,
     countryCode: '+971',
