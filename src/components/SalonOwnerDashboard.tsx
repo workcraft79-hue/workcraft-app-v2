@@ -60,6 +60,8 @@ import { SalonWindowPosterPdf } from './SalonWindowPosterPdf';
 import QRCode from 'qrcode';
 import { OwnerReviewFeedbackCard } from './OwnerReviewFeedbackCard';
 import { detectSpokenBookingEvents } from '../lib/bookingVoiceEvents';
+import { selectBookingsDueForAutoComplete } from '../lib/bookingAutoComplete';
+import { OwnerBookingSyncNotice, type BookingNoticeCode } from './OwnerBookingSyncNotice';
 import { SalonRetentionSettingsPanel } from './SalonRetentionSettingsPanel';
 import { VoiceRecorder, type RecordedOpusClip, type VoiceRecorderHandle } from './VoiceRecorder';
 import {
@@ -3515,6 +3517,9 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
 
   // Authoritative salon bookings are loaded from PostgreSQL; no fabricated sample appointments.
   const [bookings, setBookings] = useState<BookingRecord[]>([]);
+  const [bookingsNotice, setBookingsNotice] = useState<BookingNoticeCode>(null);
+  // Bookings the server refused to auto-complete; skipped so they are not retried every 20 seconds.
+  const rejectedAutoCompleteIdsRef = useRef<Set<string>>(new Set());
   const [qrRegistrations, setQrRegistrations] = useState<PublicQrRegistration[]>([]);
   const [qrRegistrationsLoading, setQrRegistrationsLoading] = useState(true);
   const [qrRegistrationsError, setQrRegistrationsError] = useState<string | null>(null);
@@ -4142,7 +4147,10 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
         const res = await fetch(`/api/salons/${encodeURIComponent(currentSalon.id)}/bookings`, {
           credentials: 'include',
         });
-        if (!res.ok) return;
+        if (!res.ok) {
+          if (!cancelled) setBookingsNotice('load');
+          return;
+        }
         const data = (await res.json()) as {
           ok?: boolean;
           auditLog?: Array<{
@@ -4168,7 +4176,11 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
             status: 'CONFIRMED' | 'IN_CHAIR' | 'COMPLETED' | 'CANCELED' | 'NO_SHOW';
           }>;
         };
-        if (cancelled || !data.ok || !Array.isArray(data.bookings)) return;
+        if (cancelled) return;
+        if (!data.ok || !Array.isArray(data.bookings)) {
+          setBookingsNotice('load');
+          return;
+        }
 
         const auditRows = Array.isArray(data.auditLog) ? data.auditLog : [];
         let customerEventCount = 0;
@@ -4258,8 +4270,10 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
         });
 
         setBookings(nextBookings);
+        setBookingsNotice((cur) => (cur === 'load' ? null : cur));
       } catch {
         // Keep the last verified database snapshot; do not replace it with demo data.
+        if (!cancelled) setBookingsNotice('load');
       }
     };
     void loadBookings();
@@ -4317,15 +4331,10 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
   useEffect(() => {
     if (isFounderInspector) return;
     const checkAutoComplete = () => {
-      const nowMs = Date.now();
-      const fifteenMinsMs = 15 * 60 * 1000;
-      const dueBookings = bookings.filter(
-        (b) =>
-          b.status !== 'COMPLETED' &&
-          !b.flagged &&
-          !b.canceled &&
-          typeof b.scheduledEndMs === 'number' &&
-          nowMs >= b.scheduledEndMs + fifteenMinsMs
+      const dueBookings = selectBookingsDueForAutoComplete(
+        bookings,
+        Date.now(),
+        rejectedAutoCompleteIdsRef.current
       );
       if (dueBookings.length === 0) return;
 
@@ -4627,11 +4636,17 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
         body: JSON.stringify({ status }),
       }
     )
-      .then((r) => (r.ok ? r.json() : null))
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`status ${r.status}`))))
       .then((data) => {
         if (data?.state) setConciergeState(data.state);
       })
-      .catch(() => {});
+      .catch(() => {
+        // The change was not saved. Never retry an automatic completion that the server refused;
+        // the next list refresh puts the saved state back on screen.
+        if (isAutoCompleted) rejectedAutoCompleteIdsRef.current.add(id);
+        setBookingsNotice('status');
+        window.setTimeout(() => setBookingsNotice((cur) => (cur === 'status' ? null : cur)), 8000);
+      });
   };
 
   const handleToggleFlagBooking = (id: string) => {
@@ -6439,6 +6454,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
             dir={isOwnerRtl ? 'rtl' : 'ltr'}
             className="rounded-2xl border border-[#30363D] bg-[#161B22] p-4 sm:p-5 space-y-4"
           >
+            <OwnerBookingSyncNotice code={bookingsNotice} lang={ownerLang} />
             <div className="flex flex-col gap-3 border-b border-[#30363D] pb-3.5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>

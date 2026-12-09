@@ -1,0 +1,133 @@
+{
+  "threads": [
+    {
+      "id": "wc-101",
+      "serialNumber": "101",
+      "salonId": "salon-1",
+      "ownerName": "Hamza",
+      "salonName": "Seven Cuts Salon",
+      "city": "Lahore DHA",
+      "duration": "0:24",
+      "receivedAgo": "18m ago",
+      "dialect": "Standard Urdu",
+      "targetLocale": "ur-PK",
+      "unread": true,
+      "transcript": "“Salam Farhan bhai, humara weekend video deal upload kiya tha 58 second ka, check kar lein approved hai ke nahi taake blast schedule ho sake.”",
+      "speechPlayText": "السلام علیکم فرحان بھائی، ہمارا ویک اینڈ ویڈیو ڈیل 58 سیکنڈ کا اپلوڈ کیا تھا، چیک کر لیں منظور ہے یا نہیں تاکہ کل صبح بلاسٹ شیڈول ہو سکے۔",
+      "defaultReplySuggestion": "Your 58-second weekend video deal is verified and approved for tomorrow morning broadcast.",
+      "messages": [
+        {
+          "id": "msg-init-101",
+          "senderRole": "SALON_OWNER",
+          "senderLabel": "Hamza · Seven Cuts Salon",
+          "originalText": "Salam Farhan bhai, humara weekend video deal upload kiya tha 58 second ka, check kar lein approved hai ke nahi taake blast schedule ho sake.",
+          "translatedText": "السلام علیکم فرحان بھائی، ہمارا ویک اینڈ ویڈیو ڈیل 58 سیکنڈ کا اپلوڈ کیا تھا، چیک کر لیں منظور ہے یا نہیں تاکہ کل صبح بلاسٹ شیڈول ہو سکے۔",
+          "detectedInputLanguage": "Urdu / Roman Urdu",
+          "targetLocale": "ur-PK",
+          "sizeBytes": 145408,
+          "createdAtMs": 1796468285962,
+          "expiresAtMs": 1797073085962
+        }
+      ]
+    },
+    {
+      "id": "wc-102",
+      "serialNumber": "102",
+      "salonId": "salon-5",
+      "ownerName": "Ayesha",
+      "salonName": "Noor Beauty Lounge",
+      "city": "Karachi Clifton",
+      "duration": "0:19",
+      "receivedAgo": "42m ago",
+      "dialect": "Standard Urdu",
+      "targetLocale": "ur-PK",
+      "unread": true,
+      "transcript": "“فرائیڈے برائیڈل ڈسکاؤنٹ پیکیج ریٹ سسٹم میں اپڈیٹ ہو گیا ہے؟ کسٹمر پوچھ رہے ہیں۔”",
+      "speechPlayText": "فرائیڈے برائیڈل ڈسکاؤنٹ پیکیج ریٹ سسٹم میں اپڈیٹ ہو گیا ہے؟ کسٹمر پوچھ رہے ہیں۔",
+      "defaultReplySuggestion": "Yes Ayesha, your Friday bridal discount package rates are updated and live in WhatsApp.",
+      "messages": [
+        {
+          "id": "msg-init-102",
+          "senderRole": "SALON_OWNER",
+          "senderLabel": "Ayesha · Noor Beauty Lounge",
+          "originalText": "فرائیڈے برائیڈل ڈسکاؤنٹ پیکیج ریٹ سسٹم میں اپڈیٹ ہو گیا ہے؟ کسٹمر پوچھ رہے ہیں۔",
+          "translatedText": "فرائیڈے برائیڈل ڈسکاؤنٹ پیکیج ریٹ سسٹم میں اپڈیٹ ہو گیا ہے؟ کسٹمر پوچھ رہے ہیں۔",
+          "detectedInputLanguage": "Urdu",
+          "targetLocale": "ur-PK",
+          "sizeBytes": 120832,
+          "createdAtMs": 1796466845962,
+          "expiresAtMs": 1797071645962
+        }
+      ]
+    },
+    {
+      "id": "wc-103",
+      "serialNumber": "103",
+      "salonId": "salon-3",
+      "ownerName": "Bilal",
+      "salonName": "The Groom Room",
+      "city": "Islamabad F-7",
+      "duration": "0:21",
+      "receivedAgo": "1h ago",
+      "dialect": "Standard Urdu",
+      "targetLocale": "ur-PK",
+      "unread": false,
+      "transcript": "“Assalamu Alaikum sir, sade 2 barbers de slot timings update karanay si Friday layi, system vich save ho jange?”",
+      "speechPlayText": "السلام علیکم سر، ہمارے دو باربرز کے فرائیڈے سلاٹ ٹائمنگز اپڈیٹ کرنے تھے، کیا سسٹم میں سیو ہو جائیں گے؟",
+      "defaultReplySuggestion": "Yes Bilal, update both barber schedules inside Manage -> Staff & Barbers and slots sync automatically.",
+      "messages": [
+        {
+          "id": "msg-init-103",
+          "senderRole": "SALON_OWNER",
+          "senderLabel": "Bilal · The Groom Room",
+          "originalText": "Assalamu Alaikum sir, sade 2 barbers de slot timings update karanay si Friday layi, system vich save ho jange?",
+          "translatedText": "السلام علیکم سر، ہمارے دو باربرز کے فرائیڈے سلاٹ ٹائمنگز اپڈیٹ کرنے تھے، کیا سسٹم میں سیو ہو جائیں گے؟",
+          "detectedInputLanguage": "Punjabi / Roman Urdu",
+          "targetLocale": "ur-PK",
+          "sizeBytes": 129024,
+          "createdAtMs": 1796465765962,
+          "expiresAtMs": 1797070565962
+        }
+      ]
+    },
+    {
+      "id": "wc-104",
+      "serialNumber": "104",
+      "salonId": "salon-4",
+      "ownerName": "Tareq",
+      "salonName": "Elite Grooming",
+      "city": "Dubai Marina, UAE",
+      "duration": "0:27",
+      "receivedAgo": "2h ago",
+      "dialect": "Gulf Arabic",
+      "targetLocale": "ar-AE",
+      "unread": false,
+      "transcript": "“مرحباً، هل تم تفعيل عرض نهاية الأسبوع لباقة VIP في الرد التلقائي على واتساب؟”",
+      "speechPlayText": "مرحباً، هل تم تفعيل عرض نهاية الأسبوع لباقة VIP في الرد التلقائي على واتساب؟",
+      "defaultReplySuggestion": "Hello Tareq, your weekend VIP deal is verified and live in WhatsApp auto-replies now.",
+      "messages": [
+        {
+          "id": "msg-init-104",
+          "senderRole": "SALON_OWNER",
+          "senderLabel": "Tareq · Elite Grooming",
+          "originalText": "مرحباً، هل تم تفعيل عرض نهاية الأسبوع لباقة VIP في الرد التلقائي على واتساب؟",
+          "translatedText": "مرحباً، هل تم تفعيل عرض نهاية الأسبوع لباقة VIP في الرد التلقائي على واتساب؟",
+          "detectedInputLanguage": "Arabic",
+          "targetLocale": "ar-AE",
+          "sizeBytes": 151552,
+          "createdAtMs": 1796462165962,
+          "expiresAtMs": 1797066965962
+        }
+      ]
+    }
+  ],
+  "purgedClipCount": 0,
+  "lastCleanupAt": "2026-12-05T11:16:05.979Z",
+  "geminiRequestsToday": 2,
+  "edgeTtsRequestsToday": 2,
+  "usageDayKey": "2026-12-05",
+  "autoAlertWhatsAppSent": false,
+  "lastHeartbeatMs": 1796469365962,
+  "lineSimulatedDown": false,
+  "lineReason": "Connected & Healthy via Central WorkCraft Gateway"
+}
