@@ -6,3 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
+# Local runtime data and test output: never commit
+.data/
+test-results/
