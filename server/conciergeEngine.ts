@@ -2125,7 +2125,8 @@ export async function updateRetentionSettings(
     await syncSalonServicesInPostgres(
       salonId,
       enrichServicesWithTranslations(updated.enabledServices || []),
-      actor
+      actor,
+      { deactivateMissing: true }
     );
   }
   persistStore(salonId);

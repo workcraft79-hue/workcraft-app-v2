@@ -960,6 +960,16 @@ export async function syncSalonStylistsInPostgres(
         [salonId, name]
       );
     }
+    // The owner's list is the complete staff list: anyone no longer on it stops being bookable.
+    // Rows are kept (not deleted) so past bookings still point at their stylist.
+    await client.query(
+      `UPDATE stylists
+          SET active = FALSE
+        WHERE salon_id = $1
+          AND active = TRUE
+          AND LOWER(BTRIM(name)) <> ALL($2::text[])`,
+      [salonId, cleaned.map((n) => n.toLowerCase())]
+    );
   });
 }
 
@@ -2820,7 +2830,8 @@ export async function syncSalonServicesInPostgres(
     eligibleStylists?: string[];
     translations?: Record<string, string>;
   }>,
-  actor: PgActorContext
+  actor: PgActorContext,
+  options: { deactivateMissing?: boolean } = {}
 ): Promise<void> {
   assertOwnerOrFounderActor(actor, salonId, 'syncSalonServicesInPostgres');
 
@@ -2898,6 +2909,24 @@ export async function syncSalonServicesInPostgres(
               );
             }
           }
+        }
+      }
+      if (options.deactivateMissing) {
+        // Only for callers that send the owner's complete service list: a service the owner removed
+        // stops being bookable. Rows are kept so past bookings keep their service.
+        const keepNames = services
+          .slice(0, 30)
+          .map((s) => (typeof s?.name === 'string' ? s.name.trim().toLowerCase() : ''))
+          .filter(Boolean);
+        if (keepNames.length > 0) {
+          await client.query(
+            `UPDATE services
+                SET active = FALSE, is_active = FALSE
+              WHERE salon_id = $1
+                AND COALESCE(active, is_active, TRUE) = TRUE
+                AND LOWER(BTRIM(name)) <> ALL($2::text[])`,
+            [salonId, keepNames]
+          );
         }
       }
     });
