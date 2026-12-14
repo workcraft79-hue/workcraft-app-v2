@@ -42,6 +42,7 @@ import type {
   WhatsAppMessageLog,
 } from '../src/types/concierge.js';
 import { kvGetJson, kvSetJson } from './kvBridge.js';
+import { attachServiceTranslations } from './serviceTranslation.js';
 import { PgContextError } from './pgContextError.js';
 import {
   type PgActorContext,
@@ -1960,6 +1961,14 @@ export async function updateRetentionSettings(
         }))
         .filter((s) => Boolean(s.name))
     : undefined;
+
+  // New or renamed services get Urdu, Arabic and Roman Urdu names right now, so customers see them in
+  // their chosen language. Earlier good translations are kept; a failure never blocks the save.
+  if (cleanServices && cleanServices.length > 0) {
+    await attachServiceTranslations(cleanServices, current.enabledServices || [], {
+      hasDictionaryTranslation: (name) => localizeServiceName(name, 'ur') !== name,
+    });
+  }
 
   const cleanOperatingHours: SalonOperatingHours | undefined = patch.operatingHours
     ? {
