@@ -93,3 +93,10 @@ test('a translation in the wrong script is rejected', async () => {
   assert.equal(isLatinServiceName('Winter Glow Facial'), true);
   assert.equal(isLatinServiceName('فيشل'), false);
 });
+
+test('word-list check treats half-translated names as NOT covered', async () => {
+  const { serviceNameFullyInDictionary } = await import('../server/conciergeEngine.js');
+  assert.equal(serviceNameFullyInDictionary('Hair Spa'), false);
+  assert.equal(serviceNameFullyInDictionary('Deep Conditioning Facial'), false);
+  assert.equal(serviceNameFullyInDictionary('Haircut'), true);
+});

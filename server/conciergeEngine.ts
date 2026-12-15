@@ -1966,7 +1966,7 @@ export async function updateRetentionSettings(
   // their chosen language. Earlier good translations are kept; a failure never blocks the save.
   if (cleanServices && cleanServices.length > 0) {
     await attachServiceTranslations(cleanServices, current.enabledServices || [], {
-      hasDictionaryTranslation: (name) => localizeServiceName(name, 'ur') !== name,
+      hasDictionaryTranslation: serviceNameFullyInDictionary,
     });
   }
 
@@ -4631,6 +4631,13 @@ function localizeServiceName(name: string, lang: ClientPreferredLang): string {
     out = out.replace(rx, replacement);
   }
   return out;
+}
+
+// True only when the built-in word list turns the WHOLE name into Urdu and Arabic script.
+// A half-translated name such as "Hair Spa" -> "Hair اسپا" is not covered, so Gemini translates it.
+export function serviceNameFullyInDictionary(name: string): boolean {
+  const latin = /[A-Za-z]/;
+  return !latin.test(localizeServiceName(name, 'ur')) && !latin.test(localizeServiceName(name, 'ar'));
 }
 
 function enrichServicesWithTranslations(services: SalonServiceRate[]): SalonServiceRate[] {
