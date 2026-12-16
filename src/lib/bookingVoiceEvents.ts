@@ -34,10 +34,10 @@ export function isBridalOrGroomService(serviceText: string): boolean {
   return BRIDAL_OR_GROOM.test(serviceText);
 }
 
-function toSpokenTime(timeSlot: string, todayLabel: string): string {
+function toSpokenTime(timeSlot: string, todayLabel: string, alwaysSayDate = false): string {
   const [datePart, timePart] = timeSlot.split(' · ');
   if (!timePart) return timeSlot;
-  return datePart === todayLabel ? timePart : `${datePart} ${timePart}`;
+  return datePart === todayLabel && !alwaysSayDate ? timePart : `${datePart} ${timePart}`;
 }
 
 /**
@@ -73,7 +73,12 @@ export function detectSpokenBookingEvents(
       continue;
     }
     if (before.status !== 'CANCELED' && booking.status !== 'CANCELED' && before.timeSlot !== booking.timeSlot) {
-      events.push({ eventType: 'RESCHEDULE_CONFIRMED', booking, spokenTime });
+      // A move always says the date too, so the owner can tell a same-day change from another day.
+      events.push({
+        eventType: 'RESCHEDULE_CONFIRMED',
+        booking,
+        spokenTime: toSpokenTime(booking.timeSlot, todayLabelFor(booking), true),
+      });
     }
   }
   return events;

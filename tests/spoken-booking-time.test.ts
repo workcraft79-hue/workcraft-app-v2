@@ -18,6 +18,12 @@ test('Arabic says day, month, year in Arabic words, then the time', () => {
   assert.equal(spokenBookingTime('2030-12-16 09:00 AM', 'ar'), '16 ديسمبر 2030، 9:00 صباحاً');
 });
 
+test('12 AM is night, 12 PM is midday', () => {
+  assert.equal(spokenBookingTime('12:30 AM', 'ur'), 'رات 12:30');
+  assert.equal(spokenBookingTime('12:30 PM', 'ur'), 'دوپہر 12:30');
+  assert.equal(spokenBookingTime('12:30 PM', 'ar'), '12:30 ظهراً');
+});
+
 test('a time with no date (today) is read as the time only', () => {
   assert.equal(spokenBookingTime('01:00 PM', 'en'), '1:00 PM');
   assert.equal(spokenBookingTime('08:15 PM', 'ur'), 'رات 8:15');

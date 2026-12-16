@@ -14,7 +14,7 @@ const MONTHS: Record<SpokenLang, string[]> = {
 const PATTERN = /^(?:(\d{4})-(\d{2})-(\d{2})(?:\s*·\s*|\s+))?(\d{1,2}):(\d{2})\s*(AM|PM)$/i;
 
 function urduPartOfDay(hour12: number, isPm: boolean): string {
-  if (!isPm) return 'صبح';
+  if (!isPm) return hour12 === 12 ? 'رات' : 'صبح';
   if (hour12 === 12 || hour12 <= 3) return 'دوپہر';
   if (hour12 <= 6) return 'شام';
   return 'رات';

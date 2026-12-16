@@ -53,7 +53,8 @@ test('a cancellation and a reschedule are announced once', () => {
   const moved = { ...base, timeSlot: '2026-12-07 · 04:00 PM' };
   const moveEvents = detectSpokenBookingEvents(mapOf(base), [moved], today);
   assert.deepEqual(moveEvents.map((e) => e.eventType), ['RESCHEDULE_CONFIRMED']);
-  assert.equal(moveEvents[0].spokenTime, '04:00 PM');
+  // A reschedule always includes the date, even when it is today.
+  assert.equal(moveEvents[0].spokenTime, '2026-12-07 04:00 PM');
 });
 
 test('bookings the owner enters at the counter, and unchanged bookings, stay silent', () => {
