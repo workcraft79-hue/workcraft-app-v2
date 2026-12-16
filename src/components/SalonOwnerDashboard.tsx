@@ -60,6 +60,7 @@ import { SalonWindowPosterPdf } from './SalonWindowPosterPdf';
 import QRCode from 'qrcode';
 import { OwnerReviewFeedbackCard } from './OwnerReviewFeedbackCard';
 import { detectSpokenBookingEvents } from '../lib/bookingVoiceEvents';
+import { spokenBookingTime } from '../lib/spokenBookingTime';
 import { selectBookingsDueForAutoComplete } from '../lib/bookingAutoComplete';
 import { OwnerBookingSyncNotice, type BookingNoticeCode } from './OwnerBookingSyncNotice';
 import { SalonRetentionSettingsPanel } from './SalonRetentionSettingsPanel';
@@ -3858,61 +3859,64 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
           : 'Arabic booking translated! '
         : '';
 
+    // Say the date as day, month, year in the owner's own language.
+    const spokenWhen = spokenBookingTime(timeSlot, effectiveOwnerLang);
+
     const speechByLang: Record<VoiceLang, string> = {
       en:
         eventType === 'URGENT_BRIDAL_GROOM'
-          ? `${crossLangPrefix}Urgent Bridal or Groom alert! ${clientName} booked ${localizedServiceText} with ${barberName} at ${timeSlot}.`
+          ? `${crossLangPrefix}Urgent Bridal or Groom alert! ${clientName} booked ${localizedServiceText} with ${barberName} at ${spokenWhen}.`
           : eventType === 'BARBER_BUSY_REROUTED'
-          ? `${crossLangPrefix}Busy reroute sent! ${clientName} asked for ${barberName} at ${timeSlot}, and WhatsApp bot offered free alternative barbers.`
+          ? `${crossLangPrefix}Busy reroute sent! ${clientName} asked for ${barberName} at ${spokenWhen}, and WhatsApp bot offered free alternative barbers.`
           : eventType === 'PRICE_MENU_SENT'
           ? `${crossLangPrefix}Price list sent on WhatsApp to ${clientName}.`
           : eventType === 'APPOINTMENT_CANCELED'
-          ? `${crossLangPrefix}Attention! Booking canceled. ${clientName} canceled the ${timeSlot} appointment with ${barberName}. That chair is now free.`
+          ? `${crossLangPrefix}Attention! Booking canceled. ${clientName} canceled the ${spokenWhen} appointment with ${barberName}. That chair is now free.`
           : eventType === 'RESCHEDULE_CONFIRMED'
-          ? `${crossLangPrefix}Reschedule confirmed! ${clientName} moved their appointment to ${timeSlot} with ${barberName}.`
+          ? `${crossLangPrefix}Reschedule confirmed! ${clientName} moved their appointment to ${spokenWhen} with ${barberName}.`
           : eventType === 'APPOINTMENT_CONFIRMED'
-          ? `${crossLangPrefix}Attention! Appointment confirmed. ${clientName} wants barber ${barberName}. Services: ${localizedServiceText}, for ${timeSlot}. ${translatedRemark}`
+          ? `${crossLangPrefix}Attention! Appointment confirmed. ${clientName} wants barber ${barberName}. Services: ${localizedServiceText}, for ${spokenWhen}. ${translatedRemark}`
           : eventType === 'REMINDER_REPLY_CONFIRMED'
-          ? `${crossLangPrefix}Reminder reply! ${clientName} confirmed coming at ${timeSlot} with barber ${barberName}.`
+          ? `${crossLangPrefix}Reminder reply! ${clientName} confirmed coming at ${spokenWhen} with barber ${barberName}.`
           : eventType === 'REMINDER_REPLY_LATE'
-          ? `${crossLangPrefix}Urgent arrival update! ${clientName} replied they are running 15 minutes late for ${timeSlot} with ${barberName}.`
-          : `${crossLangPrefix}Urgent schedule update! ${clientName} cannot make ${timeSlot} and requested to reschedule.`,
+          ? `${crossLangPrefix}Urgent arrival update! ${clientName} replied they are running 15 minutes late for ${spokenWhen} with ${barberName}.`
+          : `${crossLangPrefix}Urgent schedule update! ${clientName} cannot make ${spokenWhen} and requested to reschedule.`,
       ur:
         eventType === 'URGENT_BRIDAL_GROOM'
-          ? `${crossLangPrefix}اہم برائیڈل یا گروم الرٹ! ${clientName} نے ${barberName} کے ساتھ ${timeSlot} پر ${localizedServiceText} کی بکنگ کی ہے۔`
+          ? `${crossLangPrefix}اہم برائیڈل یا گروم الرٹ! ${clientName} نے ${barberName} کے ساتھ ${spokenWhen} پر ${localizedServiceText} کی بکنگ کی ہے۔`
           : eventType === 'BARBER_BUSY_REROUTED'
-          ? `${crossLangPrefix}خودکار ری راؤٹ! ${clientName} نے ${timeSlot} پر ${barberName} مانگا، بوٹ نے متبادل خالی باربرز بھیج دیے ہیں۔`
+          ? `${crossLangPrefix}خودکار ری راؤٹ! ${clientName} نے ${spokenWhen} پر ${barberName} مانگا، بوٹ نے متبادل خالی باربرز بھیج دیے ہیں۔`
           : eventType === 'PRICE_MENU_SENT'
           ? `${crossLangPrefix}${clientName} کو واٹس ایپ پر ریٹ لسٹ اور سروس مینو بھیج دیا گیا ہے۔`
           : eventType === 'APPOINTMENT_CANCELED'
-          ? `${crossLangPrefix}توجہ فرمائیں! بکنگ منسوخ ہو گئی۔ ${clientName} نے ${barberName} کے ساتھ ${timeSlot} کی اپائنٹمنٹ منسوخ کر دی ہے۔ کرسی اب خالی ہے۔`
+          ? `${crossLangPrefix}توجہ فرمائیں! بکنگ منسوخ ہو گئی۔ ${clientName} نے ${barberName} کے ساتھ ${spokenWhen} کی اپائنٹمنٹ منسوخ کر دی ہے۔ کرسی اب خالی ہے۔`
           : eventType === 'RESCHEDULE_CONFIRMED'
-          ? `${crossLangPrefix}نیا وقت کنفرم! ${clientName} نے ${barberName} کے ساتھ ${timeSlot} کا نیا سلاٹ منتخب کر لیا ہے۔`
+          ? `${crossLangPrefix}نیا وقت کنفرم! ${clientName} نے ${barberName} کے ساتھ ${spokenWhen} کا نیا سلاٹ منتخب کر لیا ہے۔`
           : eventType === 'APPOINTMENT_CONFIRMED'
-          ? `${crossLangPrefix}توجہ فرمائیں! ${clientName} کی اپائنٹمنٹ باربر ${barberName} کے ساتھ ${timeSlot} پر کنفرم ہو گئی ہے۔ سروسز: ${localizedServiceText}۔ ${translatedRemark}`
+          ? `${crossLangPrefix}توجہ فرمائیں! ${clientName} کی اپائنٹمنٹ باربر ${barberName} کے ساتھ ${spokenWhen} پر کنفرم ہو گئی ہے۔ سروسز: ${localizedServiceText}۔ ${translatedRemark}`
           : eventType === 'REMINDER_REPLY_CONFIRMED'
-          ? `${crossLangPrefix}ریمائنڈر کا جواب! ${clientName} نے ${timeSlot} پر باربر ${barberName} کے پاس آنے کی تصدیق کر دی ہے۔`
+          ? `${crossLangPrefix}ریمائنڈر کا جواب! ${clientName} نے ${spokenWhen} پر باربر ${barberName} کے پاس آنے کی تصدیق کر دی ہے۔`
           : eventType === 'REMINDER_REPLY_LATE'
-          ? `${crossLangPrefix}ضروری اطلاع! ${clientName} نے ریمائنڈر پر جواب دیا ہے کہ وہ ${timeSlot} پر پندرہ منٹ دیر سے پہنچیں گے۔`
-          : `${crossLangPrefix}اہم اطلاع! ${clientName} آج ${timeSlot} پر نہیں آ سکیں گے اور نیا وقت مانگا ہے۔`,
+          ? `${crossLangPrefix}ضروری اطلاع! ${clientName} نے ریمائنڈر پر جواب دیا ہے کہ وہ ${spokenWhen} پر پندرہ منٹ دیر سے پہنچیں گے۔`
+          : `${crossLangPrefix}اہم اطلاع! ${clientName} آج ${spokenWhen} پر نہیں آ سکیں گے اور نیا وقت مانگا ہے۔`,
       ar:
         eventType === 'URGENT_BRIDAL_GROOM'
-          ? `تنبيه حجز زفاف عاجل! حجز ${clientName} باقة ${localizedServiceText} مع الحلاق ${barberName} الساعة ${timeSlot}.`
+          ? `تنبيه حجز زفاف عاجل! حجز ${clientName} باقة ${localizedServiceText} مع الحلاق ${barberName} الساعة ${spokenWhen}.`
           : eventType === 'BARBER_BUSY_REROUTED'
-          ? `تحويل تلقائي! طلب ${clientName} الحلاق ${barberName} الساعة ${timeSlot} وتم إرسال الحلاقين المتاحين.`
+          ? `تحويل تلقائي! طلب ${clientName} الحلاق ${barberName} الساعة ${spokenWhen} وتم إرسال الحلاقين المتاحين.`
           : eventType === 'PRICE_MENU_SENT'
           ? `تم إرسال قائمة الأسعار تلقائياً عبر واتساب إلى ${clientName}.`
           : eventType === 'APPOINTMENT_CANCELED'
-          ? `تنبيه! تم إلغاء الحجز. قام ${clientName} بإلغاء موعد ${timeSlot} مع ${barberName} وأصبح المقعد متاحاً الآن.`
+          ? `تنبيه! تم إلغاء الحجز. قام ${clientName} بإلغاء موعد ${spokenWhen} مع ${barberName} وأصبح المقعد متاحاً الآن.`
           : eventType === 'RESCHEDULE_CONFIRMED'
-          ? `تم تأكيد إعادة الجدولة! اختار ${clientName} الموعد الجديد ${timeSlot} مع ${barberName}.`
+          ? `تم تأكيد إعادة الجدولة! اختار ${clientName} الموعد الجديد ${spokenWhen} مع ${barberName}.`
           : eventType === 'APPOINTMENT_CONFIRMED'
-          ? `تنبيه! تم تأكيد موعد جديد. ${clientName} يريد الحلاق ${barberName}. الخدمات: ${localizedServiceText} الساعة ${timeSlot}.`
+          ? `تنبيه! تم تأكيد موعد جديد. ${clientName} يريد الحلاق ${barberName}. الخدمات: ${localizedServiceText} الساعة ${spokenWhen}.`
           : eventType === 'REMINDER_REPLY_CONFIRMED'
-          ? `رد التذكير! أكد ${clientName} حضوره الساعة ${timeSlot} مع الحلاق ${barberName}.`
+          ? `رد التذكير! أكد ${clientName} حضوره الساعة ${spokenWhen} مع الحلاق ${barberName}.`
           : eventType === 'REMINDER_REPLY_LATE'
-          ? `تحديث وصول عاجل! أرسل ${clientName} أنه سيتأخر خمس عشرة دقيقة عن موعد ${timeSlot}.`
-          : `تنبيه جدول عاجل! طلب ${clientName} تأجيل موعد ${timeSlot}.`,
+          ? `تحديث وصول عاجل! أرسل ${clientName} أنه سيتأخر خمس عشرة دقيقة عن موعد ${spokenWhen}.`
+          : `تنبيه جدول عاجل! طلب ${clientName} تأجيل موعد ${spokenWhen}.`,
     };
 
     const spokenText = speechByLang[effectiveOwnerLang];

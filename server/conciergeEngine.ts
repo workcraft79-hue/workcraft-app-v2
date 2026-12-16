@@ -44,6 +44,7 @@ import type {
 import { kvGetJson, kvSetJson } from './kvBridge.js';
 import { attachServiceTranslations } from './serviceTranslation.js';
 import { PgContextError } from './pgContextError.js';
+import { sameStylist } from './stylistName.js';
 import {
   type PgActorContext,
   type PgAvailabilitySnapshot,
@@ -1707,10 +1708,7 @@ function isBarberBusyAtWindow(
 
   if (demoBusyBarber) {
     const normDemo = demoBusyBarber.trim().toLowerCase();
-    const matchesDemoBarber =
-      normDemo === normTarget ||
-      normTarget.includes(normDemo) ||
-      normDemo.includes(normTarget.split(' ')[0]);
+    const matchesDemoBarber = sameStylist(normDemo, normTarget);
     if (matchesDemoBarber) {
       if (!demoBusyTimeSlot) {
         return {
@@ -1734,11 +1732,7 @@ function isBarberBusyAtWindow(
     if (lock.salonId !== salonId) continue;
     const lockDateStr = getIsoLocalDateStr(lock.createdAt, settings.timezoneOffsetHours) || todayDateStr;
     if (lockDateStr !== resolvedTargetDate) continue;
-    if (
-      lock.barberName.toLowerCase() === normTarget ||
-      lock.barberName.toLowerCase().includes(normTarget) ||
-      normTarget.includes(lock.barberName.toLowerCase().split(' ')[0])
-    ) {
+    if (sameStylist(lock.barberName, normTarget)) {
       if (startMinutes < lock.endMinutes && endMinutes > lock.startMinutes) {
         return {
           busy: true,
@@ -1753,11 +1747,7 @@ function isBarberBusyAtWindow(
     if (lv.salonId !== salonId) continue;
     if (lv.date !== resolvedTargetDate) continue;
     const normLeaveStylist = lv.stylistName.toLowerCase();
-    if (
-      normLeaveStylist === normTarget ||
-      normLeaveStylist.includes(normTarget) ||
-      normTarget.includes(normLeaveStylist.split(' ')[0])
-    ) {
+    if (sameStylist(normLeaveStylist, normTarget)) {
       if (lv.fullDay !== false && !lv.startTime && !lv.endTime) {
         return {
           busy: true,
@@ -1787,11 +1777,7 @@ function isBarberBusyAtWindow(
       todayDateStr;
     if (apptDateStr !== resolvedTargetDate) continue;
 
-    if (
-      appt.barberName.toLowerCase() === normTarget ||
-      appt.barberName.toLowerCase().includes(normTarget) ||
-      normTarget.includes(appt.barberName.toLowerCase().split(' ')[0])
-    ) {
+    if (sameStylist(appt.barberName, normTarget)) {
       const apptStart = parseTimeSlotToMinutes(appt.timeSlot);
       if (apptStart >= 0) {
         const apptEnd = apptStart + (appt.durationMins || 35);
@@ -5931,14 +5917,7 @@ export function handleCustomerWhatsAppAction(input: {
 }
 
 function doesBarberNameMatch(candidateName: string, targetName: string): boolean {
-  const normCandidate = candidateName.trim().toLowerCase();
-  const normTarget = targetName.trim().toLowerCase();
-  if (!normCandidate || !normTarget) return false;
-  return (
-    normCandidate === normTarget ||
-    normCandidate.includes(normTarget) ||
-    normTarget.includes(normCandidate.split(' ')[0])
-  );
+  return sameStylist(candidateName, targetName);
 }
 
 function hasConfiguredOperatingHoursForDate(
