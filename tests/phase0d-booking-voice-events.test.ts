@@ -23,11 +23,11 @@ test('nothing is spoken on the very first check, even if bookings already exist'
   assert.deepEqual(detectSpokenBookingEvents(null, [base], today), []);
 });
 
-test('a new customer booking is announced, with only the time when it is for today', () => {
+test('a new customer booking is announced with its date and time, even when it is for today', () => {
   const events = detectSpokenBookingEvents(mapOf(), [base], today);
   assert.equal(events.length, 1);
   assert.equal(events[0].eventType, 'APPOINTMENT_CONFIRMED');
-  assert.equal(events[0].spokenTime, '01:00 PM');
+  assert.equal(events[0].spokenTime, '2026-12-07 01:00 PM');
 });
 
 test('a booking for another day announces the date as well', () => {

@@ -13,6 +13,13 @@ const MONTHS: Record<SpokenLang, string[]> = {
 
 const PATTERN = /^(?:(\d{4})-(\d{2})-(\d{2})(?:\s*·\s*|\s+))?(\d{1,2}):(\d{2})\s*(AM|PM)$/i;
 
+function englishPartOfDay(hour12: number, isPm: boolean): string {
+  if (!isPm) return hour12 === 12 ? 'at night' : 'in the morning';
+  if (hour12 === 12 || hour12 <= 4) return 'in the afternoon';
+  if (hour12 <= 7) return 'in the evening';
+  return 'at night';
+}
+
 function urduPartOfDay(hour12: number, isPm: boolean): string {
   if (!isPm) return hour12 === 12 ? 'رات' : 'صبح';
   if (hour12 === 12 || hour12 <= 3) return 'دوپہر';
@@ -31,7 +38,7 @@ export function spokenBookingTime(timeSlot: string, lang: SpokenLang): string {
   let timeText: string;
   if (lang === 'ur') timeText = `${urduPartOfDay(hour12, isPm)} ${clock}`;
   else if (lang === 'ar') timeText = `${clock} ${isPm ? (hour12 === 12 ? 'ظهراً' : 'مساءً') : 'صباحاً'}`;
-  else timeText = `${clock} ${isPm ? 'PM' : 'AM'}`;
+  else timeText = `${clock} ${englishPartOfDay(hour12, isPm)}`;
 
   if (!year) return timeText;
   const monthIndex = Number(month) - 1;

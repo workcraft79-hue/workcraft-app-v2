@@ -34,10 +34,10 @@ export function isBridalOrGroomService(serviceText: string): boolean {
   return BRIDAL_OR_GROOM.test(serviceText);
 }
 
-function toSpokenTime(timeSlot: string, todayLabel: string, alwaysSayDate = false): string {
+function toSpokenTime(timeSlot: string): string {
   const [datePart, timePart] = timeSlot.split(' · ');
   if (!timePart) return timeSlot;
-  return datePart === todayLabel && !alwaysSayDate ? timePart : `${datePart} ${timePart}`;
+  return `${datePart} ${timePart}`; // the date is always spoken, so the owner knows which day it is for
 }
 
 /**
@@ -48,7 +48,7 @@ function toSpokenTime(timeSlot: string, todayLabel: string, alwaysSayDate = fals
 export function detectSpokenBookingEvents(
   previous: Map<string, VoiceBookingSnapshot> | null,
   next: VoiceBookingSnapshot[],
-  todayLabelFor: (booking: VoiceBookingSnapshot) => string
+  _todayLabelFor?: (booking: VoiceBookingSnapshot) => string
 ): SpokenBookingEvent[] {
   if (!previous) return [];
   const events: SpokenBookingEvent[] = [];
@@ -56,7 +56,7 @@ export function detectSpokenBookingEvents(
     // Bookings the owner enters at the counter are never read out loud.
     if (booking.sourceType === 'OWNER_WALKIN') continue;
     const before = previous.get(booking.id);
-    const spokenTime = toSpokenTime(booking.timeSlot, todayLabelFor(booking));
+    const spokenTime = toSpokenTime(booking.timeSlot);
 
     if (!before) {
       if (booking.status === 'CONFIRMED') {
@@ -77,7 +77,7 @@ export function detectSpokenBookingEvents(
       events.push({
         eventType: 'RESCHEDULE_CONFIRMED',
         booking,
-        spokenTime: toSpokenTime(booking.timeSlot, todayLabelFor(booking), true),
+        spokenTime: toSpokenTime(booking.timeSlot),
       });
     }
   }
