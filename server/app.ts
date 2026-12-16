@@ -34,6 +34,7 @@ import {
   removeChairLock,
   removeStylistLeave,
   rescheduleAppointmentByOwner,
+  getRescheduleAvailabilityByAccessToken,
   rescheduleBookingByAccessToken,
   resolveOwnerAlert,
   resolveSalonIdByPublicCode,
@@ -2242,6 +2243,34 @@ export function createApiApp(port = 3000): express.Express {
       }
       console.error('Public booking lookup error:', err);
       return res.status(500).json({ ok: false, error: 'Failed to load booking.' });
+    }
+  });
+
+  app.get('/api/public/bookings/:token/availability', async (req, res) => {
+    try {
+      const ipKey = extractClientIpKey(req.header('x-forwarded-for'), req.ip);
+      const rl = await enforceRateLimit(`pub:bavail:${ipKey}`, 120, 60);
+      if (!rl.allowed) {
+        return res.status(429).json({ ok: false, error: 'Too many requests. Please wait.' });
+      }
+      const date = typeof req.query.date === 'string' ? req.query.date : '';
+      const availability = await getRescheduleAvailabilityByAccessToken(req.params.token, date);
+      if (!availability) {
+        return res.status(404).json({ ok: false, error: 'Booking link is invalid, expired, or revoked.' });
+      }
+      return res.json(availability);
+    } catch (err) {
+      if (err instanceof PgContextError) {
+        return res.status(403).json({ ok: false, error: err.message });
+      }
+      if (err instanceof DatabaseUnavailableError) {
+        return res.status(err.statusCode).json({ ok: false, code: err.code, error: err.message });
+      }
+      if (err instanceof BookingLifecycleError) {
+        return res.status(err.statusCode).json({ ok: false, error: err.message });
+      }
+      console.error('Reschedule availability error:', err);
+      return res.status(500).json({ ok: false, error: 'Failed to calculate availability.' });
     }
   });
 

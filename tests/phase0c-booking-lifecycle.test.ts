@@ -22,6 +22,7 @@ import {
   completeAppointmentAndRecordVisit,
   getAvailableSlotsAndBarbers,
   getBookingByAccessToken,
+  getRescheduleAvailabilityByAccessToken,
   rescheduleAppointmentByOwner,
   rescheduleBookingByAccessToken,
   updateAppointmentStatus,
@@ -2413,4 +2414,65 @@ test('14. guard_bookings_public_update restricts PUBLIC_FLOW to status-preservin
   const canceled = await cancelBookingByAccessToken(confirmedToken, 'Change of plans');
   assert.equal(canceled.ok, true);
   assert.equal(canceled.booking?.status, 'CANCELED');
+});
+
+test('15. Reschedule availability ignores the customer\'s own booking but still respects other customers', async () => {
+  const ownId = '00000000-0000-4000-8000-000000000115';
+  const otherId = '00000000-0000-4000-8000-000000000116';
+  const rawToken = makeBookingToken('wc_7k9m2p4x8q2a');
+  const base = {
+    salon_id: '1',
+    services_snapshot: [{ id: 'svc-1', name: 'Classic Haircut', price: 1200, durationMins: 35 }],
+    total_price: 1200,
+    total_duration_mins: 35,
+    starts_at: '2027-12-02T07:00:00.000Z', // 12:00 PM UTC+5
+    ends_at: '2027-12-02T07:35:00.000Z',
+    status: 'CONFIRMED' as const,
+    source: 'WEB_LINK',
+    deal_id: null,
+    idempotency_key: null,
+    completed_at: null,
+    created_at: '2026-12-01T10:00:00.000Z',
+  };
+  const mock = createStatefulMockPgPool({
+    bookings: [
+      // Zia's booking with Tariq Mehmood (sty-2)
+      { ...base, id: ownId, client_id: 'cli-1', stylist_id: 'sty-2', booking_ref: 'BK-WEB-115', proof_hash: 'proof-115' },
+      // Another customer's booking with Master Aslam (sty-1) at the same time
+      { ...base, id: otherId, client_id: 'cli-2', stylist_id: 'sty-1', booking_ref: 'BK-WEB-116', proof_hash: 'proof-116' },
+    ],
+    bookingAccessTokens: [
+      {
+        id: 'tok-115',
+        token_hash: hashToken(rawToken),
+        booking_id: ownId,
+        salon_id: '1',
+        expires_at: '2027-12-09T07:35:00.000Z',
+        revoked_at: null,
+      },
+    ],
+  });
+  setPgPoolOverrideForTests(mock.pool);
+
+  // Normal public view: both stylists are busy at 12:00 PM, so that time is not offered at all
+  const publicView = await getAvailableSlotsAndBarbers({
+    salonId: '1',
+    date: '2027-12-02',
+    durationMins: 35,
+    actor: createPublicFlowSalonActor('1'),
+  });
+  const publicSlot = publicView.slots.find((sl) => sl.timeSlot === '12:00 PM');
+  assert.equal(publicSlot, undefined);
+
+  // Reschedule view for Zia: his own stylist is free again, the other customer's stylist is still busy
+  const mine = await getRescheduleAvailabilityByAccessToken(rawToken, '2027-12-02');
+  assert.ok(mine);
+  const slot = mine.slots.find((sl) => sl.timeSlot === '12:00 PM');
+  assert.ok(slot);
+  assert.equal(slot.barbers.find((b) => b.name === 'Tariq Mehmood')?.available, true);
+  assert.equal(slot.barbers.find((b) => b.name === 'Master Aslam')?.available, false);
+
+  // Unknown token gives nothing, and a bad date is rejected
+  assert.equal(await getRescheduleAvailabilityByAccessToken(makeBookingToken('wc_3r8v5n2w9c4j'), '2027-12-02'), null);
+  await assert.rejects(() => getRescheduleAvailabilityByAccessToken(rawToken, 'not-a-date'), BookingLifecycleError);
 });

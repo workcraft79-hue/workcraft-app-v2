@@ -6930,6 +6930,60 @@ export async function getBookingByAccessToken(
   };
 }
 
+/**
+ * Times and stylists a customer can move THEIR OWN booking to. The booking being moved is ignored,
+ * so its own stylist and slot still show as free to that customer.
+ */
+export async function getRescheduleAvailabilityByAccessToken(
+  rawToken: string,
+  date: string
+): Promise<CustomerAvailabilityResponse | null> {
+  const clean = (rawToken || '').trim();
+  if (!clean || clean.length < 12) return null;
+  const cleanDate = sanitizePlainText(date || '', 20);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+    throw new BookingLifecycleError(400, 'A valid date is required.');
+  }
+  if (!isPostgresConfigured()) {
+    throw new BookingLifecycleError(
+      503,
+      'Database is not configured. Availability cannot be verified without persistent storage.'
+    );
+  }
+  const booking = await getBookingByAccessTokenFromPostgres(clean);
+  if (!booking) return null;
+
+  const { windowStartIso, windowEndIso } = getWideUtcDayWindow(cleanDate);
+  let snapshot: PgAvailabilitySnapshot | null = null;
+  try {
+    snapshot = await fetchAvailabilitySnapshotFromPostgres(
+      { salonId: booking.salonId, windowStartIso, windowEndIso, excludeBookingId: booking.id },
+      createPublicFlowSalonActor(booking.salonId)
+    );
+  } catch (err) {
+    if (err instanceof PgContextError) throw err;
+    throw new DatabaseUnavailableError(
+      'Availability could not be verified from PostgreSQL. Please try again shortly.'
+    );
+  }
+  if (!snapshot) {
+    throw new DatabaseUnavailableError(
+      'Availability snapshot is unavailable in PostgreSQL for this salon.'
+    );
+  }
+  const serviceIds = booking.servicesSnapshot
+    .map((s) => s.id || s.name)
+    .filter((x): x is string => Boolean(x));
+  return evaluateAvailabilityFromSnapshot({
+    salonId: booking.salonId,
+    date: cleanDate,
+    exactDurationMins: booking.totalDurationMins || 35,
+    serviceIds,
+    excludeBookingId: booking.id,
+    snapshot,
+  });
+}
+
 export async function rescheduleBookingByAccessToken(
   rawToken: string,
   input: { appointmentDate: string; timeSlot: string; barberName?: string }

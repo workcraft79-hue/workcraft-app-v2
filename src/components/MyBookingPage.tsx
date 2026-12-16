@@ -116,15 +116,9 @@ export const MyBookingPage: React.FC<MyBookingPageProps> = ({ token, onNavigate 
     if (!isRescheduling || !booking || !reschedDate) return;
     let cancelled = false;
     setLoadingSlots(true);
-    const params = new URLSearchParams({
-      date: reschedDate,
-      durationMins: String(booking.durationMins || 35),
-    });
-    if (booking.serviceIds?.length) {
-      params.set('serviceIds', booking.serviceIds.join(','));
-    }
+    // The server ignores this customer's own booking, so their current stylist shows as free to them.
     fetch(
-      `/api/public/salons/${encodeURIComponent(booking.salonPublicCode)}/availability?${params.toString()}`
+      `/api/public/bookings/${encodeURIComponent(token)}/availability?date=${encodeURIComponent(reschedDate)}`
     )
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error('Failed availability'))))
       .then((data: CustomerAvailabilityResponse) => {
