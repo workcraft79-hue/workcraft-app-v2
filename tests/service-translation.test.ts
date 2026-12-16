@@ -100,3 +100,22 @@ test('word-list check treats half-translated names as NOT covered', async () => 
   assert.equal(serviceNameFullyInDictionary('Deep Conditioning Facial'), false);
   assert.equal(serviceNameFullyInDictionary('Haircut'), true);
 });
+
+test('an old half-translated name (QA in English letters) is translated again', async () => {
+  const services: any[] = [{ name: 'QA Haircut', translations: { ur: 'QA ہیئر کٹ', ar: 'QA قص الشعر', roman_ur: 'QA Haircut' } }];
+  const calls: string[][] = [];
+  await attachServiceTranslations(services, [], {
+    hasDictionaryTranslation: () => false,
+    translate: async (names) => {
+      calls.push(names);
+      return { 'QA Haircut': { ur: 'کیو اے ہیئر کٹ', ar: 'كيو إيه قص الشعر', roman_ur: 'QA Haircut' } };
+    },
+  });
+  assert.deepEqual(calls, [['QA Haircut']]);
+  assert.equal(services[0].translations.ur, 'کیو اے ہیئر کٹ');
+});
+
+test('a translation that leaves English letters in Urdu or Arabic is rejected', () => {
+  assert.equal(isValidServiceTranslation({ ur: 'QA ہیئر کٹ', ar: 'قص', roman_ur: 'Haircut' }), false);
+  assert.equal(isValidServiceTranslation({ ur: 'ہیئر کٹ', ar: 'قص', roman_ur: 'Haircut' }), true);
+});

@@ -33,8 +33,10 @@ export function isValidServiceTranslation(
     !!t &&
     typeof t.ur === 'string' &&
     ARABIC_SCRIPT.test(t.ur) &&
+    !LATIN_LETTER.test(t.ur) &&
     typeof t.ar === 'string' &&
     ARABIC_SCRIPT.test(t.ar) &&
+    !LATIN_LETTER.test(t.ar) &&
     typeof t.roman_ur === 'string' &&
     LATIN_LETTER.test(t.roman_ur) &&
     !ARABIC_SCRIPT.test(t.roman_ur)
@@ -111,6 +113,7 @@ export async function translateServiceNamesWithGemini(
     'You translate hair salon, barber shop and beauty parlour service names for customers in Pakistan and the Gulf. ' +
     'For each English service name return: ur (natural everyday Urdu in Urdu script), ar (natural Arabic in Arabic script), ' +
     'roman_ur (the Urdu name written in English letters as Pakistanis type it on WhatsApp). ' +
+    'Write EVERY word of ur and ar in Arabic script, including letters and abbreviations like QA or VIP, spelled as they are pronounced. '+
     'Keep the meaning of the service. Return JSON only, an array with one object per input name, ' +
     'each with the fields en (the input name unchanged), ur, ar, roman_ur.\n' +
     JSON.stringify(list);

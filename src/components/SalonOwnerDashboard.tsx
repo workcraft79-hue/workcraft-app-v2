@@ -3730,6 +3730,23 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
     );
   };
 
+  // Show saved Urdu/Arabic service names (made by the server) in the owner screen for every service.
+  useEffect(() => {
+    const list = conciergeState?.settings?.enabledServices;
+    if (!list || list.length === 0) return;
+    let changed = false;
+    for (const svc of list) {
+      const ur = svc.translations?.ur;
+      const ar = svc.translations?.ar;
+      if (!ur && !ar) continue;
+      const prev = SERVICE_TRANSLATIONS[svc.name];
+      if (prev && prev.ur === (ur || svc.name) && prev.ar === (ar || svc.name)) continue;
+      SERVICE_TRANSLATIONS[svc.name] = { ur: ur || svc.name, ar: ar || svc.name };
+      changed = true;
+    }
+    if (changed) setServiceTranslationsVersion((v) => v + 1);
+  }, [conciergeState]);
+
   const syncSalonConfigToBackend = async (patch: Record<string, unknown>) => {
     try {
       const res = await fetch(
