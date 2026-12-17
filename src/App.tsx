@@ -482,7 +482,7 @@ export default function App() {
       if (res.status === 409) {
         setPublicOnboardingError(
           data?.error ||
-            'Each salon branch requires its own unique WhatsApp number. Please enter a different WhatsApp number for this branch.'
+            'Each salon branch requires its own unique mobile contact number. Please enter a different mobile number for this branch.'
         );
         return;
       }
@@ -1706,7 +1706,7 @@ export default function App() {
                       : activeTab === 'Voice'
                       ? 'Listen to salon owner voice messages and reply automatically in their language.'
                       : activeTab === 'Settings'
-                      ? 'All system protections run automatically and report directly to your Founder WhatsApp number.'
+                      ? 'All system protections run automatically and report in the Founder portal. Optional WhatsApp alerts can be configured separately.'
                       : 'Your daily business snapshot: online salons, pending dues, agent cash, and unread voice messages.'}
                   </p>
                 </div>

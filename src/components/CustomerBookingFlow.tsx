@@ -155,7 +155,7 @@ const EN_FLOW_COPY: FlowCopy = {
   selectBarber: '4. Available Barber',
   yourDetails: '5. Your Details',
   yourNamePlaceholder: 'Enter your full name',
-  yourPhoneLabel: 'WhatsApp Number',
+  yourPhoneLabel: 'Mobile Number',
   returningWelcome: 'Welcome back',
   howCanIHelp: 'How can I help you today?',
   menuBookBtn: '1. Book Appointment',
@@ -168,19 +168,19 @@ const EN_FLOW_COPY: FlowCopy = {
   rebookLastBtn: 'Rebook Last Visit',
   firstTimeTitle: 'First-Time Visit? Save Your Profile',
   firstTimeSubtitle:
-    'Enter your full name and WhatsApp number once to recognize you automatically next time.',
+    'Enter your name and mobile number once so the salon can recognize you on your next visit.',
   saveDetailsBtn: 'Save My Details',
   savingDetailsBtn: 'Saving...',
-  saveWhatsappLinkBtn: 'Save Link to My WhatsApp',
+  saveWhatsappLinkBtn: 'Copy Personal Booking Link',
   installAppBtn: 'Install Salon App',
   appInstalledMsg: 'Salon app prompt triggered. Add to your home screen for 1-tap booking.',
   installManualHint:
     'In your browser menu, tap "Add to Home Screen" or "Install App" for instant 1-tap access.',
   detailsSavedTitle: 'Details Saved',
   detailsSavedMsg:
-    'Profile saved. Keep your personal booking link in WhatsApp or install this salon app:',
+    'Profile saved. Copy your personal booking link or install this salon app:',
   detailsSavedWhatsappSent:
-    'Profile saved & personal booking link dispatched to your WhatsApp number.',
+    'Profile saved. Your personal booking link is ready to copy.',
   summaryTitle: 'Booking Summary',
   clientNameRow: 'Client Name',
   phoneRow: 'Phone Number',
@@ -253,7 +253,7 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
     selectBarber: '4. Dastyab Barber Chunein',
     yourDetails: '5. Aap Ki Maloomat',
     yourNamePlaceholder: 'Apna mukammal naam likhein',
-    yourPhoneLabel: 'WhatsApp Number',
+    yourPhoneLabel: 'Mobile Number',
     returningWelcome: 'Khush amdeed',
     howCanIHelp: 'Aaj hum aap ki kya madad kar sakte hain?',
     menuBookBtn: '1. Book Appointment',
@@ -265,10 +265,10 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
     rebookLastBtn: 'Pichli Service Dobara Book Karein',
     firstTimeTitle: 'Pehli Martaba Tashreef Laye Hain?',
     firstTimeSubtitle:
-      'Apna mukammal naam aur WhatsApp number ek dafa save karein taake agli baar khud-ba-khud pehchan ho sake.',
+      'Apna naam aur mobile number ek dafa save karein taake agli baar aap ko pehchana ja sake.',
     saveDetailsBtn: 'Maloomat Mehfooz Karein',
     savingDetailsBtn: 'Mehfooz ho raha hai...',
-    saveWhatsappLinkBtn: 'Apna Link WhatsApp Par Save Karein',
+    saveWhatsappLinkBtn: 'Apna Booking Link Copy Karein',
     installAppBtn: 'Salon App Install Karein',
     appInstalledMsg: 'Home screen par 1-tap booking ke liye salon app shamil karein.',
     installManualHint:
@@ -338,7 +338,7 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
     selectBarber: '4. دستیاب باربر منتخب کریں',
     yourDetails: '5. آپ کی تفصیلات',
     yourNamePlaceholder: 'اپنا مکمل نام لکھیں',
-    yourPhoneLabel: 'واٹس ایپ نمبر',
+    yourPhoneLabel: 'موبائل نمبر',
     returningWelcome: 'خوش آمدید',
     howCanIHelp: 'آج ہم آپ کی کیا مدد کر سکتے ہیں؟',
     menuBookBtn: '1. اپائنٹمنٹ بک کریں',
@@ -354,7 +354,7 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
       'اپنا نام اور واٹس ایپ نمبر ایک بار محفوظ کریں تاکہ اگلی بار خودکار شناخت ہو سکے۔',
     saveDetailsBtn: 'تفصیلات محفوظ کریں',
     savingDetailsBtn: 'محفوظ ہو رہا ہے...',
-    saveWhatsappLinkBtn: 'میرا لنک واٹس ایپ میں محفوظ کریں',
+    saveWhatsappLinkBtn: 'میرا بکنگ لنک کاپی کریں',
     installAppBtn: 'سیلون ایپ انسٹال کریں',
     appInstalledMsg: 'فوری بکنگ کے لیے اپنی ہوم اسکرین پر سیلون ایپ شامل کریں۔',
     installManualHint:
@@ -433,7 +433,7 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
     selectBarber: '4. الحلاق المتاح',
     yourDetails: '5. بياناتك',
     yourNamePlaceholder: 'أدخل اسمك الكامل',
-    yourPhoneLabel: 'رقم الواتساب',
+    yourPhoneLabel: 'رقم الهاتف المحمول',
     returningWelcome: 'أهلاً بعودتك',
     howCanIHelp: 'كيف يمكننا خدمتك اليوم؟',
     menuBookBtn: '1. حجز موعد',
@@ -448,14 +448,14 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
     firstTimeSubtitle: 'أدخل اسمك ورقم الواتساب مرة واحدة ليتم التعرف عليك تلقائياً في المرة القادمة.',
     saveDetailsBtn: 'حفظ بياناتي',
     savingDetailsBtn: 'جاري الحفظ...',
-    saveWhatsappLinkBtn: 'احفظ الرابط في الواتساب الخاص بي',
+    saveWhatsappLinkBtn: 'انسخ رابط الحجز الشخصي',
     installAppBtn: 'تثبيت تطبيق الصالون',
     appInstalledMsg: 'أضف الصالون إلى شاشتك الرئيسية للحجز بضغطة واحدة.',
     installManualHint:
       'من قائمة المتصفح، اختر "إضافة إلى الشاشة الرئيسية" أو "تثبيت التطبيق".',
     detailsSavedTitle: 'تم حفظ البيانات',
     detailsSavedMsg: 'تم حفظ ملفك. احفظ رابط الحجز في الواتساب أو ثبّت تطبيق الصالون:',
-    detailsSavedWhatsappSent: 'تم حفظ الملف وإرسال رابط الحجز الشخصي إلى رقم الواتساب الخاص بك.',
+    detailsSavedWhatsappSent: 'تم حفظ الملف. رابط الحجز الشخصي جاهز للنسخ.',
     availabilityErrorText: 'تعذر تحميل المواعيد المتاحة حالياً. يرجى المحاولة مرة أخرى.',
     retrySlotsBtn: 'إعادة المحاولة',
     confirmedStamp: 'مؤكد',
@@ -537,7 +537,7 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
       'Inserisci nome e numero WhatsApp una volta per essere riconosciuto automaticamente.',
     saveDetailsBtn: 'Salva i Miei Dati',
     savingDetailsBtn: 'Salvataggio...',
-    saveWhatsappLinkBtn: 'Salva Link su WhatsApp',
+    saveWhatsappLinkBtn: 'Copia il link di prenotazione',
     installAppBtn: 'Installa App Salone',
     detailsSavedTitle: 'Dati Salvati',
     availabilityErrorText: 'Impossibile caricare gli orari disponibili in questo momento.',
@@ -601,7 +601,7 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
       'Укажите имя и номер WhatsApp один раз, чтобы мы узнавали вас автоматически.',
     saveDetailsBtn: 'Сохранить данные',
     savingDetailsBtn: 'Сохранение...',
-    saveWhatsappLinkBtn: 'Сохранить ссылку в WhatsApp',
+    saveWhatsappLinkBtn: 'Скопировать ссылку на запись',
     installAppBtn: 'Установить приложение салона',
     detailsSavedTitle: 'Данные сохранены',
     availabilityErrorText: 'Не удалось загрузить свободное время. Попробуйте снова.',
@@ -662,7 +662,7 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
     rebookLastBtn: 'Reprendre le dernier rendez-vous',
     firstTimeTitle: 'Première visite ? Enregistrez votre profil',
     saveDetailsBtn: 'Enregistrer mes infos',
-    saveWhatsappLinkBtn: 'Enregistrer le lien sur WhatsApp',
+    saveWhatsappLinkBtn: 'Copier le lien de réservation',
     installAppBtn: 'Installer l’App du Salon',
     detailsSavedTitle: 'Coordonnées Enregistrées',
     availabilityErrorText: 'Impossible de charger les créneaux pour le moment.',
@@ -707,7 +707,7 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
     rebookLastBtn: 'Letzten Besuch erneut buchen',
     firstTimeTitle: 'Erster Besuch? Profil speichern',
     saveDetailsBtn: 'Meine Daten speichern',
-    saveWhatsappLinkBtn: 'Link in WhatsApp speichern',
+    saveWhatsappLinkBtn: 'Buchungslink kopieren',
     installAppBtn: 'Salon-App installieren',
     detailsSavedTitle: 'Daten Gespeichert',
     availabilityErrorText: 'Verfügbare Zeiten konnten derzeit nicht geladen werden.',
@@ -753,7 +753,7 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
     rebookLastBtn: 'Repetir última visita',
     firstTimeTitle: '¿Primera visita? Guarda tu perfil',
     saveDetailsBtn: 'Guardar mis datos',
-    saveWhatsappLinkBtn: 'Guardar enlace en WhatsApp',
+    saveWhatsappLinkBtn: 'Copiar enlace de reserva',
     installAppBtn: 'Instalar App del Salón',
     detailsSavedTitle: 'Datos Guardados',
     availabilityErrorText: 'No se pudieron cargar los horarios disponibles en este momento.',
@@ -1769,11 +1769,7 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
           const sharePath = confirmedResult.personalReturningShareUrl || personalShareUrl;
           const fullShareUrl =
             sharePath && typeof window !== 'undefined' ? `${window.location.origin}${sharePath}` : sharePath || '';
-          const waPersonalHref = fullShareUrl
-            ? `https://wa.me/?text=${encodeURIComponent(
-                `${config.salonName} — My Personal 2-Tap Booking Link: ${fullShareUrl}`
-              )}`
-            : '';
+          const waPersonalHref = fullShareUrl;
           const icsHref = buildBookingIcsDataUrl({
             bookingId: confirmedResult.appointment.id,
             salonName: config.salonName,
@@ -2102,15 +2098,14 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                   </a>
 
                   {waPersonalHref && (
-                    <a
-                      href={waPersonalHref}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyPersonalLink(waPersonalHref)}
                       className="w-full min-h-[44px] rounded-xl bg-[#06B6D4] hover:bg-[#0891B2] text-[#0D1117] text-xs font-bold flex items-center justify-center gap-2 transition"
                     >
-                      <MessageCircle className="size-4" />
-                      <span>{copy.saveWhatsappLinkBtn}</span>
-                    </a>
+                      <Copy className="size-4" />
+                      <span>{copiedShareLink ? 'Copied' : copy.saveWhatsappLinkBtn}</span>
+                    </button>
                   )}
                 </div>
               )}
@@ -2426,17 +2421,14 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                     {whatsappAutoSent ? copy.detailsSavedWhatsappSent : copy.detailsSavedMsg}
                   </p>
                   <div className="flex items-center gap-2">
-                    <a
-                      href={`https://wa.me/?text=${encodeURIComponent(
-                        `${config.salonName} — My Personal 2-Tap Booking Link: ${window.location.origin}${personalShareUrl}`
-                      )}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyPersonalLink(`${window.location.origin}${personalShareUrl}`)}
                       className="flex-1 min-h-[38px] rounded-lg bg-[#06B6D4] hover:bg-[#0891B2] px-3 text-xs font-bold text-[#0D1117] flex items-center justify-center gap-1.5 transition"
                     >
-                      <MessageCircle className="size-3.5" />
-                      <span>{copy.saveWhatsappLinkBtn}</span>
-                    </a>
+                      <Copy className="size-3.5" />
+                      <span>{copiedShareLink ? 'Copied' : copy.saveWhatsappLinkBtn}</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() =>
