@@ -923,9 +923,9 @@ export const ONBOARDING_I18N = {
     paymentConfirmed: 'Payment Confirmed & Saved',
     paymentUnverified: 'Not Paid Yet · Choose Payment Option Below',
     layer1Title: 'SETUP FLEXIBILITY VS. MONTHLY PAYMENT NUMBER RULE',
-    layer1Desc: 'The one-time setup fee can be paid from any wallet, bank account, or card. However, future monthly maintenance fees must always be sent from the salon’s registered WhatsApp number so our system matches it automatically.',
+    layer1Desc: 'The one-time setup fee can be paid from any wallet, bank account, or card. However, future monthly maintenance fees must always be sent from the salon’s registered mobile number so our system matches it automatically.',
     zeroCopyBadge: 'Auto-Matched · No Extra Steps',
-    boundNumber: 'Registered WhatsApp Number',
+    boundNumber: 'Registered Mobile Number',
     boundOwner: 'Registered Owner',
     featuresTitle: 'What Is Included in This Package',
     expandFeatures: 'View Package Details',
@@ -1011,9 +1011,9 @@ export const ONBOARDING_I18N = {
     outboundTitle: 'Automatic Welcome Message',
     outboundStatus: 'Ready to Send',
     handshakeSuccess: 'Salon WhatsApp Connected 100%!',
-    handshakeDesc: 'This salon is now live on WORKCRAFT and safely linked to its WhatsApp number. Customers can book 24/7 starting right now.',
+    handshakeDesc: 'This salon is now live on WORKCRAFT and safely linked to its mobile number. Customers can book 24/7 starting right now.',
     completeBtn: 'Finish Setup & Return Home',
-    simulateBtn: 'Confirm WhatsApp Linked',
+    simulateBtn: 'Confirm Online Booking Pageed',
     step4Back: 'Back to Payment',
   },
   ur: {
@@ -3426,7 +3426,7 @@ export const FieldAgentHub: React.FC<FieldAgentHubProps> = ({
                   ? '4 آسان مراحل مکمل کریں (معلومات، سروسز و باربرز، پیکیج ادائیگی، اور واٹس ایپ لنک) تاکہ آپ کا ذاتی سیلون ڈیش بورڈ لائیو ہو سکے۔'
                   : clientOnboardingLanguage === 'ar'
                   ? 'أكمل 4 خطوات سريعة (البيانات، الخدمات والحلاقون، الباقة والدفع، وربط واتساب) لتفعيل لوحة تحكم صالونك فوراً.'
-                  : 'Complete the 4 guided setup steps below (Salon Info, Service Menu & Staff, Package Payment, and WhatsApp Link) to activate your private Salon Owner Dashboard.'}
+                  : 'Complete the 4 guided setup steps below (Salon Info, Service Menu & Staff, Package Payment, and Online Booking Page) to activate your private Salon Owner Dashboard.'}
               </p>
             </div>
           </div>
@@ -3997,7 +3997,7 @@ export const FieldAgentHub: React.FC<FieldAgentHubProps> = ({
                             ? 'تمام واٹس ایپ تصدیقی پیغامات، بکنگ الرٹس اور ڈیش بورڈ لنک براہِ راست آپ کے سیلون نمبر پر بھیجے جائیں گے۔'
                             : clientOnboardingLanguage === 'ar'
                             ? 'يتم إرسال جميع رسائل التفعيل وتأكيدات الحجز ورابط لوحة التحكم مباشرة إلى رقم واتساب صالونك.'
-                            : 'All booking confirmations, payment receipts, and your private dashboard link are sent directly to your WhatsApp number.'
+                            : 'All booking confirmations, payment receipts, and your private dashboard link are sent directly to your mobile number.'
                           : t.routingDesc}
                       </p>
                     </div>
@@ -4073,7 +4073,7 @@ export const FieldAgentHub: React.FC<FieldAgentHubProps> = ({
                     />
                   </div>
 
-                  {/* Field 3: WhatsApp Number with Selectable Country Code & Strict Digit/Prefix Validation */}
+                  {/* Field 3: Mobile Number with Selectable Country Code & Strict Digit/Prefix Validation */}
                   <div>
                     <div className="flex items-center justify-between gap-2 mb-1">
                       <label className="text-[11px] font-mono font-bold uppercase text-[#8B949E]">
@@ -5102,7 +5102,7 @@ export const FieldAgentHub: React.FC<FieldAgentHubProps> = ({
                           ? 'اگر آپ ایک ہی موبائل فون سے سیلون آن بورڈ کر رہے ہیں تو آپ کو دوسری اسکرین کی ضرورت نہیں۔ بس اپنے واٹس ایپ کے Linked Devices میں یہ 8 ہندسوں کا کوڈ درج کریں۔'
                           : clientOnboardingLanguage === 'ar'
                           ? 'لأنك تقوم بالتسجيل من نفس هاتفك المحمول، لا تحتاج لشاشة ثانية. أدخل هذا الرمز المكون من 8 أرقام في الأجهزة المرتبطة بواتساب لتفعيل المساعد التلقائي.'
-                          : 'Onboarding directly from a single mobile phone? You do not need a second screen. Enter this 8-digit code in WhatsApp Linked Devices to authorize the WORKCRAFT cloud concierge.'}
+                          : 'Onboarding directly from a single mobile phone? You do not need a second screen. Enter this 8-digit code in Online Booking Pageed Devices to authorize the WORKCRAFT cloud concierge.'}
                       </p>
                     </div>
 
@@ -5179,7 +5179,7 @@ export const FieldAgentHub: React.FC<FieldAgentHubProps> = ({
                             ? 'اس موبائل فون پر واٹس ایپ کھولیں۔'
                             : clientOnboardingLanguage === 'ar'
                             ? 'افتح تطبيق واتساب على هذا الهاتف.'
-                            : 'Open WhatsApp on this mobile phone.'}
+                            : 'WhatsApp connection is an optional add-on; continue with the web portal without linking it.'}
                         </li>
                         <li>
                           {clientOnboardingLanguage === 'ur' ? (
@@ -5240,7 +5240,7 @@ export const FieldAgentHub: React.FC<FieldAgentHubProps> = ({
 
                     <div className="space-y-1 min-w-0">
                       <p className="text-xs font-mono font-bold text-[#F0F6FC]">
-                        WhatsApp Linked Devices Connection
+                        Online Booking Pageed Devices Connection
                       </p>
                       <p className="text-xs font-mono text-[#06B6D4] break-all [overflow-wrap:break-word]">
                         {t.pairingKeyLabel}{' '}
@@ -5296,7 +5296,7 @@ export const FieldAgentHub: React.FC<FieldAgentHubProps> = ({
                             ? 'اپنے موبائل فون سے براہِ راست واٹس ایپ جوڑنے کے لیے نیچے دیا گیا محفوظ لنک کھولیں یا کاپی کریں — کسی دوسری اسکرین یا کیو آر اسکین کی ضرورت نہیں:'
                             : clientOnboardingLanguage === 'ar'
                             ? 'افتح أو انسخ الرابط الآمن أدناه لربط واتساب صالونك مباشرة من نفس الهاتف بدون الحاجة لشاشة ثانية أو مسح QR:'
-                            : 'Open or copy your private pairing link below to connect your salon WhatsApp directly from this phone — no second screen or QR scan needed:'
+                            : 'Open or copy your private pairing link below to connect optional WhatsApp notifications from this phone. Core bookings work without this connection:'
                           : t.remoteLinkDesc}
                       </p>
                       <div
@@ -6023,11 +6023,11 @@ export const FieldAgentHub: React.FC<FieldAgentHubProps> = ({
               watchdogTitle: 'Auto-Fix Watchdog & Owner Self Re-Login: Active 24/7',
               watchdogBadge: 'Self-Service & Self-Healing Active',
               watchdogDesc:
-                'WorkCraft watches every salon WhatsApp line 24/7 and repairs drops automatically. If any salon owner logs out or changes phones, they can sign back in themselves anytime using their registered WhatsApp number + 1-tap OTP inside the Salon Owner Portal—with zero physical agent visit or Founder involvement needed.',
+                'WorkCraft watches every salon WhatsApp line 24/7 and repairs drops automatically. If any salon owner logs out or changes phones, they can sign back in themselves anytime using their registered mobile number + 1-tap OTP inside the Salon Owner Portal—with zero physical agent visit or Founder involvement needed.',
               intro:
                 'Choose the backup step if manual action is ever needed: 1-tap login OTP when changing phones, on-site QR scan with owner, or remote link.',
               searchLabel: 'Search & Select Salon:',
-              searchPlaceholder: 'Search salon by name, owner, city, or WhatsApp number...',
+              searchPlaceholder: 'Search salon by name, owner, city, or mobile number...',
               noMatch: 'No salons match search query',
               ownerPrefix: 'Owner:',
               statusConnected: '● Auto-Sync Running ✓',
@@ -6040,7 +6040,7 @@ export const FieldAgentHub: React.FC<FieldAgentHubProps> = ({
               m3Desc: 'Send 1-tap link in salon language',
               autoBanner: 'Automatic Re-Login Active (No QR Needed)',
               autoExplainPrefix: 'If',
-              autoExplainMid: 'changes phones or logs out, they simply sign back in with their registered WhatsApp number',
+              autoExplainMid: 'changes phones or logs out, they simply sign back in with their registered mobile number',
               autoExplainEnd: '+ 1-tap OTP. Customer auto-booking keeps running with zero breaks.',
               autoDispatched: 'Login OTP sent to',
               sendOtpBtn: 'Send Automatic Login OTP',
@@ -6456,7 +6456,7 @@ export const FieldAgentHub: React.FC<FieldAgentHubProps> = ({
               territoryLabel: 'Assigned Territory (Founder-Allotted Only):',
               sealedLabel: 'Verified:',
               nameLabel: 'Full Name & Agent ID (Locked)',
-              phoneLabel: 'Mobile / WhatsApp Number',
+              phoneLabel: 'Mobile / Mobile Number',
               methodLabel: 'Payout Method',
               bankLabel: 'Bank or Wallet Name',
               accountLabel: 'Account / Wallet Number',
@@ -8384,7 +8384,7 @@ export const FieldAgentHub: React.FC<FieldAgentHubProps> = ({
                         ? 'اپنا پورا نام (انگریزی میں)، ملک، واٹس ایپ نمبر اور قومی شناختی نمبر درج کریں۔'
                         : enrollmentLang === 'ar'
                         ? 'أدخل اسمك الكامل (بالإنجليزية)، الدولة، رقم الواتساب ورقم الهوية المعتمدة.'
-                        : 'Enter your full legal name, WhatsApp number with country dial code, and local identity details.'}
+                        : 'Enter your full legal name, mobile number with country dial code, and local identity details.'}
                     </p>
                   </div>
 
@@ -8458,11 +8458,11 @@ export const FieldAgentHub: React.FC<FieldAgentHubProps> = ({
                     </select>
                   </div>
 
-                  {/* WhatsApp Number (Always LTR left-aligned) */}
+                  {/* Mobile Number (Always LTR left-aligned) */}
                   <div>
                     <div className="flex items-center justify-between mb-1">
                       <label className="text-[11px] font-mono text-[#8B949E] uppercase font-bold">
-                        {enrollmentLang === 'ur_roman' ? 'واٹس ایپ نمبر (WhatsApp) *' : enrollmentLang === 'ar' ? 'رقم الواتساب *' : 'WhatsApp Number *'}
+                        {enrollmentLang === 'ur_roman' ? 'موبائل نمبر *' : enrollmentLang === 'ar' ? 'رقم الهاتف المحمول *' : 'Mobile Number *'}
                       </label>
                       <span dir="ltr" className="text-[10px] font-mono font-bold text-[#06B6D4] flex items-center gap-1">
                         <span>{detected.flag}</span>
