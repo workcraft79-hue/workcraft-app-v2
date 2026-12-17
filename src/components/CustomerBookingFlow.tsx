@@ -996,6 +996,11 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
       setErrorMsg('Invalid or missing salon booking link.');
       return;
     }
+    if (!effectiveSalonCode.startsWith('wc_')) {
+      setLoadingConfig(false);
+      setErrorMsg('Invalid link: salon code must start with wc_.');
+      return;
+    }
     setLoadingConfig(true);
     setErrorMsg(null);
     const params = new URLSearchParams();
@@ -1117,6 +1122,22 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
     if (!selectedDate || selectedServiceIds.length === 0) {
       setAvailability(null);
       setAvailabilityError(null);
+      setSelectedTimeSlot('');
+      setSelectedBarber('');
+      setLoadingSlots(false);
+      return;
+    }
+    if (!effectiveSalonCode || !effectiveSalonCode.trim()) {
+      setAvailability(null);
+      setAvailabilityError('Invalid or missing salon booking link.');
+      setSelectedTimeSlot('');
+      setSelectedBarber('');
+      setLoadingSlots(false);
+      return;
+    }
+    if (!effectiveSalonCode.startsWith('wc_')) {
+      setAvailability(null);
+      setAvailabilityError('Invalid link: salon code must start with wc_.');
       setSelectedTimeSlot('');
       setSelectedBarber('');
       setLoadingSlots(false);
