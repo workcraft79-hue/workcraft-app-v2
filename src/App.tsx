@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   House,
   UsersRound,
@@ -207,33 +207,12 @@ export default function App() {
   });
 
   // Founder Command Center Workspace Navigation
-  const [activeTab, setActiveTab] = useState<TabName>('Overview');
-  const [salonOwnerSection, setSalonOwnerSection] = useState<
-    'LIVE' | 'PASSES' | 'VOICE' | 'MANAGE'
-  >('LIVE');
-  const [ownerHardwareAction, setOwnerHardwareAction] = useState<{
-    type: 'WAKE' | 'AUX' | 'TEST_SPEAKER';
-    seq: number;
-  } | null>(null);
-  const [ownerHardwareStatus, setOwnerHardwareStatus] = useState<{
-    isWakeLockActive: boolean;
-    isLoudspeakerBoostActive: boolean;
-    isCounterSleeping: boolean;
-    overnightCount: number;
-    hasFounderVoiceReply: boolean;
-    allowedLangs: Array<'en' | 'ur' | 'ar'>;
-    ownerLang: 'en' | 'ur' | 'ar';
-  }>({
-    isWakeLockActive: false,
-    isLoudspeakerBoostActive: false,
-    isCounterSleeping: false,
-    overnightCount: 0,
-    hasFounderVoiceReply: false,
-    allowedLangs: ['en', 'ur'],
-    ownerLang: 'ur',
-  });
+   const [activeTab, setActiveTab] = useState<TabName>('Overview');
+   const [salonOwnerSection, setSalonOwnerSection] = useState<
+     'LIVE' | 'PASSES' | 'VOICE' | 'MANAGE'
+   >('LIVE');
 
-  const [clientLocationHref, setClientLocationHref] = useState<string>(() =>
+   const [clientLocationHref, setClientLocationHref] = useState<string>(() =>
     typeof window !== 'undefined' ? window.location.href : '/'
   );
 
@@ -258,8 +237,68 @@ export default function App() {
   );
 
   // Verified Session State: Always starts unauthenticated and verifies server session (zero auto-bypass for Founder)
-  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
-  const [isCheckingSession, setIsCheckingSession] = useState<boolean>(true);
+   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+   const [ownerHardwareAction, setOwnerHardwareAction] = useState<{
+     type: 'WAKE' | 'AUX' | 'TEST_SPEAKER';
+     seq: number;
+   } | null>(null);
+   const [ownerHardwareStatus, setOwnerHardwareStatus] = useState<{
+     isWakeLockActive: boolean;
+     isLoudspeakerBoostActive: boolean;
+     isCounterSleeping: boolean;
+     overnightCount: number;
+     hasFounderVoiceReply: boolean;
+     allowedLangs: Array<'en' | 'ur' | 'ar'>;
+     ownerLang: 'en' | 'ur' | 'ar';
+   }>({
+     isWakeLockActive: false,
+     isLoudspeakerBoostActive: false,
+     isCounterSleeping: false,
+     overnightCount: 0,
+     hasFounderVoiceReply: false,
+     allowedLangs: ['en', 'ur'],
+     ownerLang: 'ur',
+   });
+
+   const getOwnerHardwareSalonKey = () => {
+     const name =
+       authUser?.userRole === 'SALON_OWNER'
+         ? (authUser?.salonName ?? completedOnboardingData?.salonName ?? onboardedSalonName ?? '')
+         : '';
+     return name ? `wcl_owner_hardware_${name}` : '';
+   };
+
+   useEffect(() => {
+     const key = getOwnerHardwareSalonKey();
+     if (!key || typeof window === 'undefined') return;
+     try {
+       localStorage.setItem(`${key}__action`, JSON.stringify(ownerHardwareAction));
+     } catch {}
+   }, [ownerHardwareAction]);
+
+   useEffect(() => {
+     const key = getOwnerHardwareSalonKey();
+     if (!key || typeof window === 'undefined') return;
+     try {
+       localStorage.setItem(`${key}__status`, JSON.stringify(ownerHardwareStatus));
+     } catch {}
+   }, [ownerHardwareStatus]);
+
+   const hydratedSalonsRef = useRef<Set<string>>(new Set());
+
+   useEffect(() => {
+     const key = getOwnerHardwareSalonKey();
+     if (!key || hydratedSalonsRef.current.has(key) || typeof window === 'undefined') return;
+     try {
+       const actionRaw = localStorage.getItem(`${key}__action`);
+       const statusRaw = localStorage.getItem(`${key}__status`);
+       if (actionRaw) setOwnerHardwareAction(JSON.parse(actionRaw));
+       if (statusRaw) setOwnerHardwareStatus(JSON.parse(statusRaw));
+     } catch {}
+     hydratedSalonsRef.current.add(key);
+   }, [authUser?.userRole, authUser?.salonName, completedOnboardingData?.salonName, onboardedSalonName]);
+
+   const [isCheckingSession, setIsCheckingSession] = useState<boolean>(true);
   const [showMobileBiometricPrompt, setShowMobileBiometricPrompt] = useState(false);
   const [initialEnrollAgentData, setInitialEnrollAgentData] = useState<{
     id?: string;
