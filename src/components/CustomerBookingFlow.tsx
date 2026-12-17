@@ -1769,11 +1769,7 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
           const sharePath = confirmedResult.personalReturningShareUrl || personalShareUrl;
           const fullShareUrl =
             sharePath && typeof window !== 'undefined' ? `${window.location.origin}${sharePath}` : sharePath || '';
-          const waPersonalHref = fullShareUrl
-            ? `https://wa.me/?text=${encodeURIComponent(
-                `${config.salonName} — My Personal 2-Tap Booking Link: ${fullShareUrl}`
-              )}`
-            : '';
+          const waPersonalHref = fullShareUrl;
           const icsHref = buildBookingIcsDataUrl({
             bookingId: confirmedResult.appointment.id,
             salonName: config.salonName,
