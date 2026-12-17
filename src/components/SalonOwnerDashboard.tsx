@@ -3774,7 +3774,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
       localStorage.setItem('wcl_salon_hours', JSON.stringify(salonHours));
     } catch {}
     await syncSalonConfigToBackend({ operatingHours: salonHours });
-    setMaintToast('✓ Salon operating hours saved and synced to WhatsApp Concierge.');
+    setMaintToast('✓ Salon operating hours saved and synced to your online booking page.');
     setTimeout(() => setMaintToast(null), 4000);
   };
 
@@ -5967,7 +5967,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
 
           <OwnerReviewFeedbackCard salonId={currentSalon.id} lang={ownerLang} />
 
-          {/* RECENT QR REGISTRATIONS · OWNER-INITIATED WHATSAPP LINK DELIVERY */}
+          {/* RECENT QR REGISTRATIONS · OWNER-INITIATED BOOKING LINK SHARING */}
           <section
             aria-label="Recent QR Registrations"
             className="rounded-2xl border border-[#30363D] bg-[#161B22] p-4 sm:p-5 space-y-3"
@@ -7046,7 +7046,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                       dir="ltr"
                       value={bridalPhone}
                       onChange={(e) => setBridalPhone(e.target.value)}
-                      placeholder="WhatsApp Phone"
+                      placeholder="Mobile Contact Number"
                       className="min-h-[44px] rounded-xl border border-[#30363D] bg-[#161B22] px-3 text-sm text-left [unicode-bidi:isolate] font-mono text-[#F0F6FC]"
                     />
                     <input
@@ -8928,7 +8928,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setMaintToast(`✓ Location Pin sent to client via WhatsApp link.`);
+                  setMaintToast(`✓ Location details are ready to share with the client.`);
                   setIsLocationModalOpen(false);
                   setTimeout(() => setMaintToast(null), 4000);
                 }}
