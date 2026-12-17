@@ -3491,3 +3491,189 @@ export async function listReviewFeedbackFromPostgres(
     };
   });
 }
+
+export interface UpsertStylistBlockInput {
+  id?: string;
+  salonId: string;
+  stylistId: string;
+  lockType: 'CHAIR_LOCK' | 'LEAVE' | 'BREAK';
+  startsAtIso: string;
+  endsAtIso: string;
+  reason: string;
+}
+
+export async function upsertStylistBlockInPostgres(
+  ctx: { role: 'SALON_OWNER' | 'FOUNDER'; salonId: string; userId?: string },
+  input: UpsertStylistBlockInput
+): Promise<{ id: string }> {
+  return withPgTransaction(
+    {
+      role: ctx.role,
+      salonId: input.salonId,
+      userId: ctx.userId,
+    },
+    async (client) => {
+      if (input.id) {
+        const updated = await client.query<{ id: string }>(
+          `UPDATE stylist_leaves
+           SET stylist_id = $3::uuid,
+               lock_type = $4,
+               starts_at = $5::timestamptz,
+               ends_at = $6::timestamptz,
+               reason = $7
+           WHERE id = $1::uuid AND salon_id = $2
+           RETURNING id`,
+          [
+            input.id,
+            input.salonId,
+            input.stylistId,
+            input.lockType,
+            input.startsAtIso,
+            input.endsAtIso,
+            input.reason,
+          ]
+        );
+        if (updated.rows[0]) {
+          return { id: updated.rows[0].id };
+        }
+      }
+
+      const inserted = await client.query<{ id: string }>(
+        `INSERT INTO stylist_leaves (
+           salon_id, stylist_id, lock_type, starts_at, ends_at, reason
+         )
+         VALUES ($1, $2::uuid, $3, $4::timestamptz, $5::timestamptz, $6)
+         RETURNING id`,
+        [
+          input.salonId,
+          input.stylistId,
+          input.lockType,
+          input.startsAtIso,
+          input.endsAtIso,
+          input.reason,
+        ]
+      );
+      return { id: inserted.rows[0].id };
+    }
+  );
+}
+
+export async function deleteStylistBlockInPostgres(
+  ctx: { role: 'SALON_OWNER' | 'FOUNDER'; salonId: string; userId?: string },
+  salonId: string,
+  blockId: string
+): Promise<boolean> {
+  return withPgTransaction(
+    {
+      role: ctx.role,
+      salonId,
+      userId: ctx.userId,
+    },
+    async (client) => {
+      const res = await client.query(
+        `DELETE FROM stylist_leaves
+         WHERE id = $1::uuid AND salon_id = $2`,
+        [blockId, salonId]
+      );
+      return (res.rowCount ?? 0) > 0;
+    }
+  );
+}
+
+export interface InsertWalkInQueueInput {
+  salonId: string;
+  clientName: string;
+  clientPhone?: string;
+  serviceName?: string;
+  preferredStylistId?: string | null;
+  status?: 'WAITING' | 'IN_CHAIR' | 'COMPLETED' | 'LEFT';
+  queuePosition?: number;
+}
+
+export async function insertWalkInQueueInPostgres(
+  ctx: { role: 'SALON_OWNER' | 'FOUNDER'; salonId: string; userId?: string },
+  input: InsertWalkInQueueInput
+): Promise<{
+  id: string;
+  status: string;
+  queuePosition: number;
+  createdAt: string;
+}> {
+  return withPgTransaction(
+    {
+      role: ctx.role,
+      salonId: input.salonId,
+      userId: ctx.userId,
+    },
+    async (client) => {
+      const posRes = await client.query<{ next_pos: number }>(
+        `SELECT COALESCE(MAX(queue_position), 0) + 1 AS next_pos
+         FROM walk_in_queue
+         WHERE salon_id = $1 AND status IN ('WAITING', 'IN_CHAIR')`,
+        [input.salonId]
+      );
+      const computedPos =
+        typeof input.queuePosition === 'number' && input.queuePosition >= 1
+          ? Math.floor(input.queuePosition)
+          : Number(posRes.rows[0]?.next_pos ?? 1);
+
+      const inserted = await client.query<{
+        id: string;
+        status: string;
+        queue_position: number;
+        created_at: string | Date;
+      }>(
+        `INSERT INTO walk_in_queue (
+           salon_id, client_name, client_phone, service_name,
+           preferred_stylist_id, status, queue_position
+         )
+         VALUES ($1, $2, $3, $4, $5::uuid, $6, $7)
+         RETURNING id, status, queue_position, created_at`,
+        [
+          input.salonId,
+          input.clientName,
+          input.clientPhone ?? '',
+          input.serviceName ?? 'Classic Service',
+          input.preferredStylistId ?? null,
+          input.status ?? 'WAITING',
+          computedPos,
+        ]
+      );
+
+      const row = inserted.rows[0];
+      return {
+        id: row.id,
+        status: row.status,
+        queuePosition: Number(row.queue_position),
+        createdAt:
+          row.created_at instanceof Date
+            ? row.created_at.toISOString()
+            : String(row.created_at),
+      };
+    }
+  );
+}
+
+export async function updateWalkInQueueStatusInPostgres(
+  ctx: { role: 'SALON_OWNER' | 'FOUNDER'; salonId: string; userId?: string },
+  salonId: string,
+  itemId: string,
+  status: 'WAITING' | 'IN_CHAIR' | 'COMPLETED' | 'LEFT'
+): Promise<boolean> {
+  return withPgTransaction(
+    {
+      role: ctx.role,
+      salonId,
+      userId: ctx.userId,
+    },
+    async (client) => {
+      const res = await client.query(
+        `UPDATE walk_in_queue
+         SET status = $3, updated_at = NOW()
+         WHERE id = $1::uuid AND salon_id = $2`,
+        [itemId, salonId, status]
+      );
+      return (res.rowCount ?? 0) > 0;
+    }
+  );
+}
