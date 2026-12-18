@@ -17,6 +17,7 @@ import { Pool, type PoolClient } from 'pg';
 import type { AuthUser } from '../src/types/auth.js';
 import type { ClientPreferredLang } from '../src/types/concierge.js';
 import { PgContextError, type PgContextErrorCode } from './pgContextError.js';
+import { normalizeStylistName } from './stylistName.js';
 
 export { PgContextError, type PgContextErrorCode };
 
@@ -3674,6 +3675,34 @@ export async function updateWalkInQueueStatusInPostgres(
         [itemId, salonId, status]
       );
       return (res.rowCount ?? 0) > 0;
+    }
+  );
+}
+
+/**
+ * Finds a stylist's UUID by exact name (ignoring case and extra spaces).
+ * Inactive stylists are included so an old name never looks "missing".
+ */
+export async function findStylistIdByNameInPostgres(
+  ctx: { role: 'SALON_OWNER' | 'FOUNDER'; salonId: string; userId?: string },
+  salonId: string,
+  stylistName: string
+): Promise<string | null> {
+  const wanted = normalizeStylistName(stylistName);
+  if (!wanted) return null;
+  return withPgTransaction(
+    {
+      role: ctx.role,
+      salonId,
+      userId: ctx.userId,
+    },
+    async (client) => {
+      const res = await client.query<{ id: string; name: string }>(
+        `SELECT id, name FROM stylists WHERE salon_id = $1`,
+        [salonId]
+      );
+      const hit = res.rows.find((r) => normalizeStylistName(r.name) === wanted);
+      return hit ? hit.id : null;
     }
   );
 }

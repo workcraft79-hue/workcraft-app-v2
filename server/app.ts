@@ -2527,11 +2527,20 @@ export function createApiApp(port = 3000): express.Express {
     '/api/salons/:salonId/stylist-leaves',
     requireAuth,
     requireSalonTenantAccess(false),
-    (req, res) => {
+    async (req: AuthenticatedRequest, res) => {
       try {
-        const state = addStylistLeave(req.params.salonId, req.body || {});
+        const actor = derivePgActorFromAuthUser(req.authUser!, {
+          targetSalonId: req.params.salonId,
+        });
+        const state = await addStylistLeave(req.params.salonId, req.body || {}, actor);
         return res.status(201).json(state);
       } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ error: err.message });
+        }
+        if (err instanceof BookingLifecycleError) {
+          return res.status(err.statusCode).json({ error: err.message });
+        }
         const msg = err instanceof Error ? err.message : 'Failed to save stylist leave.';
         return res.status(400).json({ error: msg });
       }
@@ -2542,12 +2551,27 @@ export function createApiApp(port = 3000): express.Express {
     '/api/salons/:salonId/stylist-leaves/:leaveId',
     requireAuth,
     requireSalonTenantAccess(false),
-    (req, res) => {
-      const state = removeStylistLeave(
-        req.params.salonId,
-        sanitizePlainText(req.params.leaveId, 60)
-      );
-      return res.json(state);
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const actor = derivePgActorFromAuthUser(req.authUser!, {
+          targetSalonId: req.params.salonId,
+        });
+        const state = await removeStylistLeave(
+          req.params.salonId,
+          sanitizePlainText(req.params.leaveId, 60),
+          actor
+        );
+        return res.json(state);
+      } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ error: err.message });
+        }
+        if (err instanceof BookingLifecycleError) {
+          return res.status(err.statusCode).json({ error: err.message });
+        }
+        console.error('Delete stylist leave error:', err);
+        return res.status(500).json({ error: 'Failed to remove stylist leave.' });
+      }
     }
   );
 
@@ -2683,7 +2707,7 @@ export function createApiApp(port = 3000): express.Express {
     '/api/salons/:salonId/chair-locks',
     requireAuth,
     requireSalonTenantAccess(false),
-    (req, res) => {
+    async (req: AuthenticatedRequest, res) => {
       try {
         const { salonId } = req.params;
         const body = req.body || {};
@@ -2692,20 +2716,31 @@ export function createApiApp(port = 3000): express.Express {
             .status(400)
             .json({ error: 'barberName, startTimeSlot, and endTimeSlot are required.' });
         }
-        const result = addChairLock(salonId, {
-          barberName: String(body.barberName),
-          chairLabel: typeof body.chairLabel === 'string' ? body.chairLabel : undefined,
-          startTimeSlot: String(body.startTimeSlot),
-          endTimeSlot: String(body.endTimeSlot),
-          startMinutes: Number(body.startMinutes ?? 0),
-          endMinutes: Number(body.endMinutes ?? 30),
-          durationMins: Number(body.durationMins ?? 30),
-          source: body.source === 'VOICE' ? 'VOICE' : 'QUICK_PILL',
-          transcript: typeof body.transcript === 'string' ? body.transcript : undefined,
-          barbers: Array.isArray(body.barbers) ? body.barbers : undefined,
-        });
+        const actor = derivePgActorFromAuthUser(req.authUser!, { targetSalonId: salonId });
+        const result = await addChairLock(
+          salonId,
+          {
+            barberName: String(body.barberName),
+            chairLabel: typeof body.chairLabel === 'string' ? body.chairLabel : undefined,
+            startTimeSlot: String(body.startTimeSlot),
+            endTimeSlot: String(body.endTimeSlot),
+            startMinutes: Number(body.startMinutes ?? 0),
+            endMinutes: Number(body.endMinutes ?? 30),
+            durationMins: Number(body.durationMins ?? 30),
+            source: body.source === 'VOICE' ? 'VOICE' : 'QUICK_PILL',
+            transcript: typeof body.transcript === 'string' ? body.transcript : undefined,
+            barbers: Array.isArray(body.barbers) ? body.barbers : undefined,
+          },
+          actor
+        );
         return res.json(result);
       } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ error: err.message });
+        }
+        if (err instanceof BookingLifecycleError) {
+          return res.status(err.statusCode).json({ error: err.message });
+        }
         console.error('Add chair lock error:', err);
         return res.status(500).json({ error: 'Failed to create chair lock.' });
       }
@@ -2716,12 +2751,19 @@ export function createApiApp(port = 3000): express.Express {
     '/api/salons/:salonId/chair-locks/:lockId',
     requireAuth,
     requireSalonTenantAccess(false),
-    (req, res) => {
+    async (req: AuthenticatedRequest, res) => {
       try {
         const { salonId, lockId } = req.params;
-        const state = removeChairLock(salonId, sanitizePlainText(lockId, 60));
+        const actor = derivePgActorFromAuthUser(req.authUser!, { targetSalonId: salonId });
+        const state = await removeChairLock(salonId, sanitizePlainText(lockId, 60), actor);
         return res.json(state);
       } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ error: err.message });
+        }
+        if (err instanceof BookingLifecycleError) {
+          return res.status(err.statusCode).json({ error: err.message });
+        }
         console.error('Delete chair lock error:', err);
         return res.status(500).json({ error: 'Failed to remove chair lock.' });
       }
@@ -3115,21 +3157,37 @@ export function createApiApp(port = 3000): express.Express {
     '/api/salons/:salonId/walkin-queue',
     requireAuth,
     requireSalonTenantAccess(false),
-    (req, res) => {
-      const { salonId } = req.params;
-      const body = req.body || {};
-      const clientName = sanitizePlainText(body.clientName, 80);
-      if (!clientName) {
-        return res.status(400).json({ error: 'Walk-in client name is required.' });
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const { salonId } = req.params;
+        const body = req.body || {};
+        const clientName = sanitizePlainText(body.clientName, 80);
+        if (!clientName) {
+          return res.status(400).json({ error: 'Walk-in client name is required.' });
+        }
+        const actor = derivePgActorFromAuthUser(req.authUser!, { targetSalonId: salonId });
+        const state = await addWalkInQueueItem(
+          salonId,
+          {
+            clientName,
+            phone: typeof body.phone === 'string' ? body.phone : '',
+            service: typeof body.service === 'string' ? body.service : 'Express Service',
+            assignedStaff: typeof body.assignedStaff === 'string' ? body.assignedStaff : undefined,
+            etaMinutes: Number(body.etaMinutes || 15),
+          },
+          actor
+        );
+        return res.status(201).json(state);
+      } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ error: err.message });
+        }
+        if (err instanceof BookingLifecycleError) {
+          return res.status(err.statusCode).json({ error: err.message });
+        }
+        console.error('Add walk-in error:', err);
+        return res.status(500).json({ error: 'Failed to add walk-in.' });
       }
-      const state = addWalkInQueueItem(salonId, {
-        clientName,
-        phone: typeof body.phone === 'string' ? body.phone : '',
-        service: typeof body.service === 'string' ? body.service : 'Express Service',
-        assignedStaff: typeof body.assignedStaff === 'string' ? body.assignedStaff : undefined,
-        etaMinutes: Number(body.etaMinutes || 15),
-      });
-      return res.status(201).json(state);
     }
   );
 
@@ -3137,13 +3195,30 @@ export function createApiApp(port = 3000): express.Express {
     '/api/salons/:salonId/walkin-queue/:itemId',
     requireAuth,
     requireSalonTenantAccess(false),
-    (req, res) => {
-      const { salonId, itemId } = req.params;
-      const rawStatus = sanitizePlainText(req.body?.status, 20).toUpperCase();
-      const status: 'WAITING' | 'NOTIFIED' | 'SEATED' =
-        rawStatus === 'SEATED' ? 'SEATED' : rawStatus === 'NOTIFIED' ? 'NOTIFIED' : 'WAITING';
-      const state = updateWalkInQueueStatus(salonId, sanitizePlainText(itemId, 60), status);
-      return res.json(state);
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const { salonId, itemId } = req.params;
+        const rawStatus = sanitizePlainText(req.body?.status, 20).toUpperCase();
+        const status: 'WAITING' | 'NOTIFIED' | 'SEATED' =
+          rawStatus === 'SEATED' ? 'SEATED' : rawStatus === 'NOTIFIED' ? 'NOTIFIED' : 'WAITING';
+        const actor = derivePgActorFromAuthUser(req.authUser!, { targetSalonId: salonId });
+        const state = await updateWalkInQueueStatus(
+          salonId,
+          sanitizePlainText(itemId, 60),
+          status,
+          actor
+        );
+        return res.json(state);
+      } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ error: err.message });
+        }
+        if (err instanceof BookingLifecycleError) {
+          return res.status(err.statusCode).json({ error: err.message });
+        }
+        console.error('Update walk-in error:', err);
+        return res.status(500).json({ error: 'Failed to update walk-in.' });
+      }
     }
   );
 

@@ -71,6 +71,11 @@ import {
   updateBookingStatusInPostgres,
   upsertPublicClientProfileInPostgres,
   validatePgActorContext,
+  deleteStylistBlockInPostgres,
+  findStylistIdByNameInPostgres,
+  insertWalkInQueueInPostgres,
+  updateWalkInQueueStatusInPostgres,
+  upsertStylistBlockInPostgres,
 } from './postgresRepo.js';
 
 export class BookingLifecycleError extends Error {
@@ -1600,7 +1605,63 @@ export function setCounterSleepState(
   return getSalonConciergeState(salonId);
 }
 
-export function addChairLock(
+// ---------------------------------------------------------------------------
+// PIECE 3: chair locks, stylist leaves and the walk-in queue are saved in PostgreSQL.
+// The database row is the truth: the public availability route reads it.
+// The local store is only a copy for the owner screen, and the only place
+// these are kept when there is no database at all (local tests).
+// ---------------------------------------------------------------------------
+const PIECE3_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isPiece3Uuid(value: string): boolean {
+  return PIECE3_UUID_RE.test(String(value || ''));
+}
+
+type Piece3Ctx = { role: 'SALON_OWNER' | 'FOUNDER'; salonId: string; userId?: string };
+
+/**
+ * Runs a PostgreSQL write for piece 3.
+ * - No database configured: returns null (local store only). In production this throws instead.
+ * - Database configured: the caller must be the salon owner or founder, and the write is awaited.
+ */
+async function syncPiece3Postgres<T>(
+  salonId: string,
+  actor: PgActorContext | undefined,
+  write: (ctx: Piece3Ctx) => Promise<T>
+): Promise<{ value: T } | null> {
+  if (!isPostgresConfigured()) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new DatabaseUnavailableError(
+        'Database is not configured. Chair locks, leaves and the walk-in queue cannot be saved without persistent storage.'
+      );
+    }
+    return null;
+  }
+  if (!actor || (actor.role !== 'SALON_OWNER' && actor.role !== 'FOUNDER')) {
+    throw new BookingLifecycleError(
+      403,
+      'Only the salon owner or founder can change chair locks, leaves and the walk-in queue.'
+    );
+  }
+  const value = await write({
+    role: actor.role,
+    salonId,
+    userId: actor.userId ?? undefined,
+  });
+  return { value };
+}
+
+function salonLocalMinutesToUtcIso(
+  dateStr: string,
+  minutesOfDay: number,
+  offsetHours: number
+): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const ms = Date.UTC(y, m - 1, d, 0, 0, 0) + minutesOfDay * 60000 - offsetHours * 3600000;
+  return new Date(ms).toISOString();
+}
+
+export async function addChairLock(
   salonId: string,
   input: {
     barberName: string;
@@ -1613,8 +1674,9 @@ export function addChairLock(
     source: 'VOICE' | 'QUICK_PILL';
     transcript?: string;
     barbers?: string[];
-  }
-): { lock: ChairLock; state: SalonConciergeStateResponse } {
+  },
+  actor?: PgActorContext
+): Promise<{ lock: ChairLock; state: SalonConciergeStateResponse }> {
   const store = ensureStoreLoaded();
   const settings = ensureSalonExists(salonId);
   const cleanBarber = sanitizePlainText(input.barberName, 60) || 'Master Barber';
@@ -1626,6 +1688,27 @@ export function addChairLock(
   const startMinutes = clampInteger(input.startMinutes, 0, 1440, 0);
   const endMinutes = clampInteger(input.endMinutes, 0, 1920, startMinutes + durationMins);
 
+  // Save in PostgreSQL first. If this fails nothing is changed locally.
+  const pgBlock = await syncPiece3Postgres(salonId, actor, async (ctx) => {
+    const stylistId = await findStylistIdByNameInPostgres(ctx, salonId, cleanBarber);
+    if (!stylistId) {
+      throw new BookingLifecycleError(
+        400,
+        `Stylist "${cleanBarber}" is not in this salon's stylist list, so the chair lock cannot block them.`
+      );
+    }
+    const todayLocal = getSalonLocalDateParts(settings.timezoneOffsetHours).dateStr;
+    const endMin = endMinutes > startMinutes ? endMinutes : startMinutes + durationMins;
+    return upsertStylistBlockInPostgres(ctx, {
+      salonId,
+      stylistId,
+      lockType: 'CHAIR_LOCK',
+      startsAtIso: salonLocalMinutesToUtcIso(todayLocal, startMinutes, settings.timezoneOffsetHours),
+      endsAtIso: salonLocalMinutesToUtcIso(todayLocal, endMin, settings.timezoneOffsetHours),
+      reason: input.source === 'VOICE' ? 'Walk-In (voice lock)' : 'Walk-In (chair busy)',
+    });
+  });
+
   if (Array.isArray(input.barbers) && input.barbers.length > 0) {
     const cleanBarbers = input.barbers
       .map((b) => sanitizePlainText(b, 60))
@@ -1636,7 +1719,9 @@ export function addChairLock(
     }
   }
   const lock: ChairLock = {
-    id: `LCK-${Date.now().toString().slice(-4)}-${Math.random().toString(36).slice(2, 4).toUpperCase()}`,
+    id: pgBlock
+      ? pgBlock.value.id
+      : `LCK-${Date.now().toString().slice(-4)}-${Math.random().toString(36).slice(2, 4).toUpperCase()}`,
     salonId,
     barberName: cleanBarber,
     chairLabel: cleanChair,
@@ -1681,7 +1766,17 @@ export function addChairLock(
   return { lock, state: getSalonConciergeState(salonId) };
 }
 
-export function removeChairLock(salonId: string, lockId: string): SalonConciergeStateResponse {
+export async function removeChairLock(
+  salonId: string,
+  lockId: string,
+  actor?: PgActorContext
+): Promise<SalonConciergeStateResponse> {
+  // Old local-only ids (LCK-...) were never in PostgreSQL, so only real UUIDs are deleted there.
+  if (isPiece3Uuid(lockId)) {
+    await syncPiece3Postgres(salonId, actor, (ctx) =>
+      deleteStylistBlockInPostgres(ctx, salonId, lockId)
+    );
+  }
   const store = ensureStoreLoaded();
   store.chairLocks = store.chairLocks.filter(
     (l) => !(l.salonId === salonId && l.id === lockId)
@@ -2128,7 +2223,13 @@ export async function updateRetentionSettings(
   return getSalonConciergeState(salonId);
 }
 
-export function addWalkInQueueItem(
+const WALK_IN_STATUS_TO_POSTGRES: Record<'WAITING' | 'NOTIFIED' | 'SEATED', 'WAITING' | 'IN_CHAIR'> = {
+  WAITING: 'WAITING',
+  NOTIFIED: 'WAITING', // the database has no "notified" state
+  SEATED: 'IN_CHAIR',
+};
+
+export async function addWalkInQueueItem(
   salonId: string,
   input: {
     clientName: string;
@@ -2136,8 +2237,9 @@ export function addWalkInQueueItem(
     service: string;
     assignedStaff?: string;
     etaMinutes?: number;
-  }
-): SalonConciergeStateResponse {
+  },
+  actor?: PgActorContext
+): Promise<SalonConciergeStateResponse> {
   const store = ensureStoreLoaded();
   ensureSalonExists(salonId);
   const barbers = getSalonBarbers(salonId);
@@ -2152,17 +2254,43 @@ export function addWalkInQueueItem(
     status: 'WAITING',
     createdAt: new Date().toISOString(),
   };
+
+  const pgRow = await syncPiece3Postgres(salonId, actor, async (ctx) => {
+    const wantedStaff = sanitizePlainText(input.assignedStaff, 60);
+    const preferredStylistId = wantedStaff
+      ? await findStylistIdByNameInPostgres(ctx, salonId, wantedStaff)
+      : null;
+    return insertWalkInQueueInPostgres(ctx, {
+      salonId,
+      clientName: item.clientName,
+      clientPhone: item.phone,
+      serviceName: item.service,
+      preferredStylistId,
+      status: 'WAITING',
+    });
+  });
+  if (pgRow) {
+    item.id = pgRow.value.id;
+    item.createdAt = pgRow.value.createdAt;
+  }
+
   store.walkInQueue.unshift(item);
   store.walkInQueue = store.walkInQueue.slice(0, 60);
   persistStore();
   return getSalonConciergeState(salonId);
 }
 
-export function updateWalkInQueueStatus(
+export async function updateWalkInQueueStatus(
   salonId: string,
   itemId: string,
-  status: 'WAITING' | 'NOTIFIED' | 'SEATED'
-): SalonConciergeStateResponse {
+  status: 'WAITING' | 'NOTIFIED' | 'SEATED',
+  actor?: PgActorContext
+): Promise<SalonConciergeStateResponse> {
+  if (isPiece3Uuid(itemId)) {
+    await syncPiece3Postgres(salonId, actor, (ctx) =>
+      updateWalkInQueueStatusInPostgres(ctx, salonId, itemId, WALK_IN_STATUS_TO_POSTGRES[status])
+    );
+  }
   const store = ensureStoreLoaded();
   const target = store.walkInQueue.find((w) => w.salonId === salonId && w.id === itemId);
   if (target) {
@@ -2396,7 +2524,7 @@ export function upsertClientProfile(
   return existing;
 }
 
-export function addStylistLeave(
+export async function addStylistLeave(
   salonId: string,
   input: {
     stylistName: string;
@@ -2405,24 +2533,55 @@ export function addStylistLeave(
     endTime?: string;
     fullDay?: boolean;
     reason?: string;
-  }
-): SalonConciergeStateResponse {
+  },
+  actor?: PgActorContext
+): Promise<SalonConciergeStateResponse> {
   const store = ensureStoreLoaded();
-  ensureSalonExists(salonId);
+  const settings = ensureSalonExists(salonId);
   const cleanStylist = sanitizePlainText(input.stylistName, 60);
   const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(input.date || '') ? input.date : '';
   if (!cleanStylist || !cleanDate) {
     throw new Error('Stylist name and YYYY-MM-DD date are required.');
   }
+  const fullDay = input.fullDay !== false && !(input.startTime && input.endTime);
+  const cleanStartTime = input.startTime ? sanitizePlainText(input.startTime, 20) : undefined;
+  const cleanEndTime = input.endTime ? sanitizePlainText(input.endTime, 20) : undefined;
+  const cleanReason = input.reason ? sanitizePlainText(input.reason, 120) : 'Scheduled Off / Leave';
+
+  const pgBlock = await syncPiece3Postgres(salonId, actor, async (ctx) => {
+    const startMin = fullDay ? 0 : parseTimeSlotToMinutes(cleanStartTime || '');
+    const endMin = fullDay ? 1440 : parseTimeSlotToMinutes(cleanEndTime || '');
+    if (startMin < 0 || endMin <= startMin) {
+      throw new Error('Leave start and end times are not valid.');
+    }
+    const stylistId = await findStylistIdByNameInPostgres(ctx, salonId, cleanStylist);
+    if (!stylistId) {
+      throw new BookingLifecycleError(
+        400,
+        `Stylist "${cleanStylist}" is not in this salon's stylist list, so the leave cannot block them.`
+      );
+    }
+    return upsertStylistBlockInPostgres(ctx, {
+      salonId,
+      stylistId,
+      lockType: 'LEAVE',
+      startsAtIso: salonLocalMinutesToUtcIso(cleanDate, startMin, settings.timezoneOffsetHours),
+      endsAtIso: salonLocalMinutesToUtcIso(cleanDate, endMin, settings.timezoneOffsetHours),
+      reason: cleanReason,
+    });
+  });
+
   const lv: StylistLeaveRecord = {
-    id: `lv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+    id: pgBlock
+      ? pgBlock.value.id
+      : `lv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
     salonId,
     stylistName: cleanStylist,
     date: cleanDate,
-    startTime: input.startTime ? sanitizePlainText(input.startTime, 20) : undefined,
-    endTime: input.endTime ? sanitizePlainText(input.endTime, 20) : undefined,
-    fullDay: input.fullDay !== false && !(input.startTime && input.endTime),
-    reason: input.reason ? sanitizePlainText(input.reason, 120) : 'Scheduled Off / Leave',
+    startTime: cleanStartTime,
+    endTime: cleanEndTime,
+    fullDay,
+    reason: cleanReason,
     createdAt: new Date().toISOString(),
   };
   store.stylistLeaves = [lv, ...(store.stylistLeaves || [])].slice(0, 200);
@@ -2430,7 +2589,16 @@ export function addStylistLeave(
   return getSalonConciergeState(salonId);
 }
 
-export function removeStylistLeave(salonId: string, leaveId: string): SalonConciergeStateResponse {
+export async function removeStylistLeave(
+  salonId: string,
+  leaveId: string,
+  actor?: PgActorContext
+): Promise<SalonConciergeStateResponse> {
+  if (isPiece3Uuid(leaveId)) {
+    await syncPiece3Postgres(salonId, actor, (ctx) =>
+      deleteStylistBlockInPostgres(ctx, salonId, leaveId)
+    );
+  }
   const store = ensureStoreLoaded();
   store.stylistLeaves = (store.stylistLeaves || []).filter(
     (lv) => !(lv.salonId === salonId && lv.id === leaveId)
