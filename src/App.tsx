@@ -261,42 +261,61 @@ export default function App() {
    });
 
    const getOwnerHardwareSalonKey = () => {
-     const name =
-       authUser?.userRole === 'SALON_OWNER'
-         ? (authUser?.salonName ?? completedOnboardingData?.salonName ?? onboardedSalonName ?? '')
-         : '';
-     return name ? `wcl_owner_hardware_${name}` : '';
+     const id = authUser?.userRole === 'SALON_OWNER' ? (authUser?.salonId ?? '') : '';
+     return id ? `wcl_owner_hardware_v2_${id}` : '';
    };
 
+   // Only the header status is remembered. The one-time commands (wake, speaker test)
+   // are never saved, so a reload cannot replay them.
+   const [hardwareHydratedKey, setHardwareHydratedKey] = useState<string>('');
+
+   const readSavedHardwareStatus = (raw: string | null) => {
+     if (!raw) return null;
+     try {
+       const v = JSON.parse(raw);
+       const langs = ['en', 'ur', 'ar'];
+       if (!v || typeof v !== 'object') return null;
+       if (typeof v.isWakeLockActive !== 'boolean') return null;
+       if (typeof v.isLoudspeakerBoostActive !== 'boolean') return null;
+       if (typeof v.isCounterSleeping !== 'boolean') return null;
+       if (typeof v.overnightCount !== 'number' || !Number.isFinite(v.overnightCount)) return null;
+       if (typeof v.hasFounderVoiceReply !== 'boolean') return null;
+       if (!Array.isArray(v.allowedLangs) || v.allowedLangs.length === 0) return null;
+       if (!v.allowedLangs.every((l: unknown) => typeof l === 'string' && langs.includes(l))) return null;
+       if (typeof v.ownerLang !== 'string' || !langs.includes(v.ownerLang)) return null;
+       return {
+         isWakeLockActive: v.isWakeLockActive as boolean,
+         isLoudspeakerBoostActive: v.isLoudspeakerBoostActive as boolean,
+         isCounterSleeping: v.isCounterSleeping as boolean,
+         overnightCount: Math.max(0, Math.floor(v.overnightCount as number)),
+         hasFounderVoiceReply: v.hasFounderVoiceReply as boolean,
+         allowedLangs: v.allowedLangs as Array<'en' | 'ur' | 'ar'>,
+         ownerLang: v.ownerLang as 'en' | 'ur' | 'ar',
+       };
+     } catch {
+       return null;
+     }
+   };
+
+   // 1) Read the saved status once per salon, before anything is written.
    useEffect(() => {
      const key = getOwnerHardwareSalonKey();
-     if (!key || typeof window === 'undefined') return;
+     if (!key || hardwareHydratedKey === key || typeof window === 'undefined') return;
      try {
-       localStorage.setItem(`${key}__action`, JSON.stringify(ownerHardwareAction));
+       const saved = readSavedHardwareStatus(localStorage.getItem(key));
+       if (saved) setOwnerHardwareStatus(saved);
      } catch {}
-   }, [ownerHardwareAction]);
+     setHardwareHydratedKey(key);
+   }, [authUser?.userRole, authUser?.salonId, hardwareHydratedKey]);
 
+   // 2) Save only after the saved status was read, so the mount defaults never overwrite it.
    useEffect(() => {
      const key = getOwnerHardwareSalonKey();
-     if (!key || typeof window === 'undefined') return;
+     if (!key || hardwareHydratedKey !== key || typeof window === 'undefined') return;
      try {
-       localStorage.setItem(`${key}__status`, JSON.stringify(ownerHardwareStatus));
+       localStorage.setItem(key, JSON.stringify(ownerHardwareStatus));
      } catch {}
-   }, [ownerHardwareStatus]);
-
-   const hydratedSalonsRef = useRef<Set<string>>(new Set());
-
-   useEffect(() => {
-     const key = getOwnerHardwareSalonKey();
-     if (!key || hydratedSalonsRef.current.has(key) || typeof window === 'undefined') return;
-     try {
-       const actionRaw = localStorage.getItem(`${key}__action`);
-       const statusRaw = localStorage.getItem(`${key}__status`);
-       if (actionRaw) setOwnerHardwareAction(JSON.parse(actionRaw));
-       if (statusRaw) setOwnerHardwareStatus(JSON.parse(statusRaw));
-     } catch {}
-     hydratedSalonsRef.current.add(key);
-   }, [authUser?.userRole, authUser?.salonName, completedOnboardingData?.salonName, onboardedSalonName]);
+   }, [ownerHardwareStatus, hardwareHydratedKey, authUser?.userRole, authUser?.salonId]);
 
    const [isCheckingSession, setIsCheckingSession] = useState<boolean>(true);
   const [showMobileBiometricPrompt, setShowMobileBiometricPrompt] = useState(false);
