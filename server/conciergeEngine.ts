@@ -6584,7 +6584,7 @@ export async function createCustomerFlowBooking(
     }
   }
 
-  // Monthly booking quota guard (750 / 1,500 / 3,000 / >3,000 Custom + grace)
+  // Monthly booking quota guard (500 / 1,000 / 2,000 / Custom + grace)
   const usage = getMonthlyUsageSnapshot(salonId);
   if (!isDemo && usage.billableBookings >= usage.monthlyLimit + usage.graceLimit) {
     return {
