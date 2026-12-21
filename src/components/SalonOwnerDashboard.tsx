@@ -6675,7 +6675,28 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                           </button>
                         )}
 
-                        {booking.status !== 'COMPLETED' && booking.status !== 'NO_SHOW' ? (
+                        {booking.status === 'COMPLETED' ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (window.confirm(`Mark ${booking.clientName}'s completed appointment as Not Visited?`)) {
+                                handleUpdateStatus(booking.id, 'NO_SHOW');
+                              }
+                            }}
+                            className="min-h-[48px] rounded-xl border border-[#6E7681] bg-[#21262D] hover:bg-[#30363D] px-3 py-2 text-xs font-mono font-bold text-[#C9D1D9] transition"
+                            title="Correct an automatically completed appointment when the customer did not arrive"
+                          >
+                            Not Visited
+                          </button>
+                        ) : booking.status === 'NO_SHOW' ? (
+                          <span className="min-h-[48px] inline-flex items-center gap-1.5 rounded-xl border border-[#8E3030] bg-[#3B1D1D]/50 px-3 py-2 text-[11px] font-mono font-bold text-[#F85149]">
+                            NOT VISITED
+                          </span>
+                        ) : booking.status === 'CANCELED' ? (
+                          <span className="min-h-[48px] inline-flex items-center gap-1.5 rounded-xl border border-[#6E7681] bg-[#21262D]/50 px-3 py-2 text-[11px] font-mono font-bold text-[#8B949E]">
+                            CANCELLED
+                          </span>
+                        ) : (
                           <div className="flex flex-wrap items-center gap-1.5">
                             {booking.status === 'CONFIRMED' && (
                               <button
@@ -6696,18 +6717,6 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => {
-                                if (window.confirm(`Mark ${booking.clientName}'s appointment as Not Visited?`)) {
-                                  handleUpdateStatus(booking.id, 'NO_SHOW');
-                                }
-                              }}
-                              className="min-h-[48px] rounded-xl border border-[#6E7681] bg-[#21262D] hover:bg-[#30363D] px-3 py-2 text-xs font-mono font-bold text-[#C9D1D9] transition"
-                              title="Customer did not arrive"
-                            >
-                              Not Visited
-                            </button>
-                            <button
-                              type="button"
                               onClick={() => handleUpdateStatus(booking.id, 'CANCELED')}
                               className="min-h-[48px] rounded-xl border border-[#da3633] bg-[#4C1C1D] hover:bg-[#5e2223] px-3 py-2 text-xs font-mono font-bold text-[#F85149] inline-flex items-center gap-1 transition"
                               title="Cancel booking"
@@ -6717,17 +6726,6 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                               <span>Cancel</span>
                             </button>
                           </div>
-                        ) : booking.status === 'NO_SHOW' ? (
-                          <span className="min-h-[48px] inline-flex items-center gap-1.5 rounded-xl border border-[#8E3030] bg-[#3B1D1D]/50 px-3 py-2 text-[11px] font-mono font-bold text-[#F85149]">
-                            NOT VISITED
-                          </span>
-                        ) : (
-                          <span className="min-h-[48px] inline-flex items-center gap-1.5 rounded-xl border border-[#116329] bg-[#0D3822]/50 px-3 py-2 text-[11px] font-mono font-bold text-[#3FB950]">
-                            <CheckCircle2 className="size-3.5" />
-                            <span>
-                              {packageTier === 'STARTER' ? ui.doneTick : ui.reviewQueued}
-                            </span>
-                          </span>
                         )}
                       </div>
                     </div>

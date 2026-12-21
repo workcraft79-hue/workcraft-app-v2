@@ -3130,8 +3130,15 @@ export async function updateAppointmentStatus(
   if (!appt) {
     return { ok: false, statusCode: 404, error: 'Appointment not found for this salon.' };
   }
-  if (appt.status === 'COMPLETED' && nextStatus !== 'COMPLETED') {
+  if (
+    appt.status === 'COMPLETED' &&
+    nextStatus !== 'COMPLETED' &&
+    nextStatus !== 'NO_SHOW'
+  ) {
     return { ok: false, statusCode: 409, error: `Completed appointments cannot transition to ${nextStatus}.` };
+  }
+  if (nextStatus === 'NO_SHOW' && appt.status !== 'COMPLETED') {
+    return { ok: false, statusCode: 409, error: 'Only completed appointments can be corrected to Not Visited.' };
   }
   if (appt.status === 'CANCELED' && nextStatus !== 'CANCELED') {
     return { ok: false, statusCode: 409, error: 'Canceled appointments cannot be reopened.' };
@@ -3146,8 +3153,17 @@ export async function updateAppointmentStatus(
     appendBookingAudit(salonId, bookingId, 'OWNER', 'CANCELED', 'Marked canceled by salon owner (quota unchanged).');
   } else if (nextStatus === 'NO_SHOW') {
     appt.canceled = false;
+    const client = store.clients.find((c) => c.id === appt.clientId);
+    if (client) {
+      client.totalVisits = Math.max(0, (client.totalVisits || 0) - 1);
+      const previousCompletedVisits = store.appointments
+        .filter((item) => item.salonId === salonId && item.clientId === appt.clientId && item.id !== bookingId && item.status === 'COMPLETED' && item.completedAt)
+        .map((item) => item.completedAt as string)
+        .sort((a, b) => new Date(b).getTime() - new Date(a).getTime());
+      client.lastCompletedVisitAt = previousCompletedVisits[0] || undefined;
+    }
     store.chairLocks = store.chairLocks.filter((l) => !(l.salonId === salonId && l.id === bookingId));
-    appendBookingAudit(salonId, bookingId, 'OWNER', 'NO_SHOW', 'Marked not visited by salon owner (booking history and quota retained; visit not recorded).');
+    appendBookingAudit(salonId, bookingId, 'OWNER', 'NO_SHOW', 'Corrected automatically completed appointment to not visited (booking history and quota retained; visit count reversed).');
   } else if (nextStatus === 'COMPLETED') {
     const nowIso = new Date().toISOString();
     appt.completedAt = nowIso;

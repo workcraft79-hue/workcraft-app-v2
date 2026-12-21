@@ -2385,11 +2385,22 @@ export async function updateBookingStatusInPostgres(
       const currentBooking = mapRawBookingRow(lockRes.rows[0]);
       const prevStatus = currentBooking.status;
 
-      if (prevStatus === 'COMPLETED' && params.nextStatus !== 'COMPLETED') {
+      if (
+        prevStatus === 'COMPLETED' &&
+        params.nextStatus !== 'COMPLETED' &&
+        params.nextStatus !== 'NO_SHOW'
+      ) {
         return {
           ok: false as const,
           statusCode: 409,
           error: `Completed appointments cannot transition to ${params.nextStatus}.`,
+        };
+      }
+      if (params.nextStatus === 'NO_SHOW' && prevStatus !== 'COMPLETED') {
+        return {
+          ok: false as const,
+          statusCode: 409,
+          error: 'Only completed appointments can be corrected to Not Visited.',
         };
       }
       if (prevStatus === 'CANCELED' && params.nextStatus !== 'CANCELED') {
@@ -2424,10 +2435,26 @@ export async function updateBookingStatusInPostgres(
         await client.query(
           `UPDATE clients
            SET last_completed_visit_at = $1::timestamptz,
-               total_visits = total_visits + 1,
+               total_visits = COALESCE(total_visits, 0) + 1,
                updated_at = NOW()
            WHERE id = $2 AND salon_id = $3`,
           [nowIso, currentBooking.clientId, params.salonId]
+        );
+      } else if (prevStatus === 'COMPLETED' && params.nextStatus === 'NO_SHOW') {
+        await client.query(
+          `UPDATE clients c
+           SET total_visits = GREATEST(COALESCE(c.total_visits, 0) - 1, 0),
+               last_completed_visit_at = (
+                 SELECT MAX(b.completed_at)
+                 FROM bookings b
+                 WHERE b.client_id = c.id
+                   AND b.salon_id = c.salon_id
+                   AND b.status = 'COMPLETED'
+                   AND b.id <> $2
+               ),
+               updated_at = NOW()
+           WHERE c.id = $1 AND c.salon_id = $3`,
+          [currentBooking.clientId, currentBooking.id, params.salonId]
         );
       }
 
