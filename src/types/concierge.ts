@@ -211,7 +211,7 @@ export interface ConciergeAppointment {
     | 'IG_AD'
     | 'TIKTOK_AD'
     | 'OWNER_WALKIN';
-  status: 'CONFIRMED' | 'IN_CHAIR' | 'COMPLETED' | 'CANCELED';
+  status: 'CONFIRMED' | 'IN_CHAIR' | 'COMPLETED' | 'CANCELED' | 'NO_SHOW';
   scheduledForIso: string;
   completedAt: string | null;
   reviewPromptSentAt: string | null;
@@ -225,7 +225,7 @@ export interface BookingAuditEntry {
   salonId: string;
   bookingId: string;
   actorType: 'CUSTOMER' | 'OWNER' | 'SYSTEM';
-  action: 'CREATED' | 'RESCHEDULED' | 'CANCELED' | 'IN_CHAIR' | 'COMPLETED';
+  action: 'CREATED' | 'RESCHEDULED' | 'CANCELED' | 'IN_CHAIR' | 'COMPLETED' | 'NO_SHOW';
   note: string;
   createdAt: string;
 }
@@ -555,7 +555,7 @@ export interface BookingManagementPayload {
   durationMins: number;
   totalPrice: number;
   currencySymbol: string;
-  status: 'CONFIRMED' | 'IN_CHAIR' | 'COMPLETED' | 'CANCELED';
+  status: 'CONFIRMED' | 'IN_CHAIR' | 'COMPLETED' | 'CANCELED' | 'NO_SHOW';
   address: string;
   googleMapsUrl: string;
   googleReviewUrl: string | null;
