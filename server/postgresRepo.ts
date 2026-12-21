@@ -3613,12 +3613,12 @@ export interface PgStylistPerformanceRow {
   averageRating:number|null; repeatCustomerRate:number|null;
   topServices:Array<{name:string;count:number;percentage:number}>;
 }
-export async function getStylistPerformanceFromPostgres(salonId:string,actor:PgActorContext,fromDate:string,toDate:string):Promise<PgStylistPerformanceRow[]|null>{
+export async function getStylistPerformanceFromPostgres(salonId:string,actor:PgActorContext):Promise<PgStylistPerformanceRow[]|null>{
   assertOwnerOrFounderActor(actor,salonId,'getStylistPerformance'); if(!getPgPool())return null;
   return withPgTransaction(actor,async(client)=>{
     const result=await client.query<any>(`WITH completed AS (
       SELECT b.id,b.stylist_id,b.client_id,b.total_price,b.completed_at,b.services_snapshot FROM bookings b
-      WHERE b.salon_id=$1 AND b.status='COMPLETED' AND b.completed_at >= $2::date AND b.completed_at < ($3::date+INTERVAL '1 day')
+      WHERE b.salon_id=$1 AND b.status='COMPLETED'
     ), totals AS (
       SELECT stylist_id,COUNT(*) AS completed_bookings,COALESCE(SUM(total_price),0) AS completed_revenue,
       COUNT(DISTINCT client_id) AS unique_customers,
@@ -3626,7 +3626,7 @@ export async function getStylistPerformanceFromPostgres(salonId:string,actor:PgA
       FROM completed GROUP BY stylist_id
     ), ratings AS (
       SELECT b.stylist_id,AVG(r.rating)::numeric(4,2) AS avg_rating FROM reviews_log r JOIN bookings b ON b.id=r.booking_id
-      WHERE r.salon_id=$1 AND r.rated_at IS NOT NULL AND b.status='COMPLETED' AND b.completed_at >= $2::date AND b.completed_at < ($3::date+INTERVAL '1 day') GROUP BY b.stylist_id
+      WHERE r.salon_id=$1 AND r.rated_at IS NOT NULL AND b.status='COMPLETED' GROUP BY b.stylist_id
     ), svc AS (
       SELECT c.stylist_id,COALESCE(NULLIF(BTRIM(x->>'name'),''),'Unnamed service') AS service_name,COUNT(*) AS n
       FROM completed c CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(c.services_snapshot)='array' THEN c.services_snapshot ELSE '[]'::jsonb END) x
@@ -3639,7 +3639,7 @@ export async function getStylistPerformanceFromPostgres(salonId:string,actor:PgA
       COALESCE((SELECT jsonb_agg(jsonb_build_object('name',q.service_name,'count',q.n,'percentage',ROUND(q.n::numeric*100/NULLIF(q.all_services,0),1)) ORDER BY q.rn)
       FROM ranked q WHERE q.stylist_id=st.id AND q.rn<=2),'[]'::jsonb) top_services
     FROM totals t JOIN stylists st ON st.id=t.stylist_id LEFT JOIN ratings r ON r.stylist_id=t.stylist_id ORDER BY st.name`,
-    [salonId,fromDate,toDate]);
+    [salonId]);
     return result.rows.map((r:any)=>({stylistName:r.stylist_name,completedBookings:Number(r.completed_bookings),completedRevenue:Number(r.completed_revenue),
       averageRating:r.avg_rating===null?null:Number(r.avg_rating),repeatCustomerRate:r.repeat_rate===null?null:Number(r.repeat_rate),topServices:Array.isArray(r.top_services)?r.top_services:[]}));
   });

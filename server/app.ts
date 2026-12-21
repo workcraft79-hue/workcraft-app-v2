@@ -1616,15 +1616,9 @@ export function createApiApp(port = 3000): express.Express {
   app.get('/api/salons/:salonId/stylist-performance',requireAuth,requireSalonTenantAccess(false),async(req:AuthenticatedRequest,res)=>{
     try{
       const salonId=req.params.salonId,actor=derivePgActorFromAuthUser(req.authUser!,{targetSalonId:salonId});
-      const fromDate=typeof req.query.from==='string'?req.query.from:new Date(Date.now()-29*86400000).toISOString().slice(0,10);
-      const toDate=typeof req.query.to==='string'?req.query.to:new Date().toISOString().slice(0,10);
-      const isRealDate=(value:string)=>/^\d{4}-\d{2}-\d{2}$/.test(value)&&!Number.isNaN(Date.parse(value+'T00:00:00.000Z'))&&new Date(value+'T00:00:00.000Z').toISOString().slice(0,10)===value;
-      if(!isRealDate(fromDate)||!isRealDate(toDate)||fromDate>toDate)return res.status(400).json({ok:false,error:'A valid from/to date range is required.'});
-      const rangeDays=(Date.parse(toDate+'T00:00:00.000Z')-Date.parse(fromDate+'T00:00:00.000Z'))/86400000;
-      if(rangeDays>366)return res.status(400).json({ok:false,error:'Performance date range cannot exceed 367 calendar days.'});
-      const metrics=await getStylistPerformanceFromPostgres(salonId,actor,fromDate,toDate);
+      const metrics=await getStylistPerformanceFromPostgres(salonId,actor);
       if(!metrics)return res.status(503).json({ok:false,error:'Performance database is unavailable.'});
-      return res.json({ok:true,from:fromDate,to:toDate,metrics});
+      return res.json({ok:true,scope:'LIFETIME',metrics});
     }catch(err){if(err instanceof PgContextError)return res.status(403).json({ok:false,error:err.message});console.error('Failed to load stylist performance:',err);return res.status(500).json({ok:false,error:'Failed to load stylist performance.'});}
   });
 

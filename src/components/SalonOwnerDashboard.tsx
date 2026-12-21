@@ -194,7 +194,11 @@ function displayChairLabel(label: string, lang: string, index: number): string {
   const value = (label || ('Chair #' + (index + 1))).trim();
   const match = value.match(/^chair\s*#?\s*(\d+)$/i);
   if (!match) return value;
-  return lang === 'ur' ? 'کرسی ' + match[1] : lang === 'ar' ? 'الكرسي ' + match[1] : 'Chair #' + match[1];
+  const number = match[1].replace(/\d/g, digit => {
+    const ur = '۰۱۲۳۴۵۶۷۸۹', ar = '٠١٢٣٤٥٦٧٨٩';
+    return lang === 'ur' ? ur[Number(digit)] : lang === 'ar' ? ar[Number(digit)] : digit;
+  });
+  return lang === 'ur' ? 'کرسی ' + number : lang === 'ar' ? 'الكرسي ' + number : 'Chair ' + number;
 }
 const BARBER_SCRIPT_ALIASES: Record<string, string[]> = {
   hamza: ['hamza', 'حمزہ', 'حمزة'],
@@ -1118,10 +1122,10 @@ export const OWNER_UI_I18N: Record<
       "Manage your stylists and their assigned chairs. Updates feed live into Today's Schedule, Walk-In seating, and booking availability.",
     saveChangesBtn: 'Save Changes ✓',
     cancelBtn: 'Cancel',
-    barberNamePlaceholder: 'Barber name',
+    barberNamePlaceholder: 'Stylist name',
     chairPlaceholder: 'Chair assignment (e.g. Chair #1)',
-    addStaffNamePlaceholder: 'Barber / Stylist Name (e.g. Master Kamran)',
-    barberPerfTitle: 'Stylist Performance & Top Services',
+    addStaffNamePlaceholder: 'Stylist name (e.g. Master Kamran)',
+    barberPerfTitle: 'Stylist Performance',
     barberPerfKicker: 'COMPLETED BOOKINGS · POPULAR SERVICES PER STYLIST',
     allChairsCombined: 'All Chairs Combined',
     clientRatingLabel: 'Client Rating',
@@ -1292,10 +1296,10 @@ export const OWNER_UI_I18N: Record<
       'اپنے اسٹائلسٹس اور ان کی مقررہ کرسیاں مینج کریں۔ تبدیلیاں لائیو شیڈول، واک اِن اور بکنگ کی دستیابی میں فوری اپڈیٹ ہوتی ہیں۔',
     saveChangesBtn: 'تبدیلیاں محفوظ کریں ✓',
     cancelBtn: 'منسوخ کریں',
-    barberNamePlaceholder: 'باربر کا نام',
+    barberNamePlaceholder: 'اسٹائلسٹ کا نام',
     chairPlaceholder: 'کرسی نمبر (مثلاً Chair #1)',
-    addStaffNamePlaceholder: 'باربر / اسٹائلسٹ کا نام (مثلاً Master Kamran)',
-    barberPerfTitle: 'اسٹائلسٹ کی کارکردگی اور مقبول سروسز',
+    addStaffNamePlaceholder: 'اسٹائلسٹ کا نام (مثلاً Master Kamran)',
+    barberPerfTitle: 'اسٹائلسٹ کی کارکردگی',
     barberPerfKicker: 'مکمل بکنگز · ہر اسٹائلسٹ کی مقبول سروسز',
     allChairsCombined: 'تمام کرسیاں مشترکہ',
     clientRatingLabel: 'کلائنٹ ریٹنگ',
@@ -1466,10 +1470,10 @@ export const OWNER_UI_I18N: Record<
       'إدارة مصففي الشعر والكراسي المخصصة لهم. تنعكس التحديثات مباشرة على جدول اليوم وقائمة الحضور وتوافر الحجوزات.',
     saveChangesBtn: 'حفظ التعديلات ✓',
     cancelBtn: 'إلغاء',
-    barberNamePlaceholder: 'اسم الحلاق',
+    barberNamePlaceholder: 'اسم مصفف الشعر',
     chairPlaceholder: 'تخصيص الكرسي (مثال: Chair #1)',
-    addStaffNamePlaceholder: 'اسم الحلاق / الخبيرة (مثال: Master Kamran)',
-    barberPerfTitle: 'أداء مصففي الشعر والخدمات الأكثر طلباً',
+    addStaffNamePlaceholder: 'اسم مصفف الشعر (مثال: Master Kamran)',
+    barberPerfTitle: 'أداء مصففي الشعر',
     barberPerfKicker: 'الحجوزات المكتملة · الخدمات الأكثر طلباً لكل مصفف شعر',
     allChairsCombined: 'جميع الكراسي معاً',
     clientRatingLabel: 'تقييم العملاء',
@@ -2077,7 +2081,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
   const [showProofLedgerDrawer, setShowProofLedgerDrawer] = useState(false);
 
   // Stylist / Barber Top Services Breakdown Selection & Separated Voice Sub-Tab
-  const [selectedBarberForServices, setSelectedBarberForServices] = useState<string>('ALL');
+  const [selectedBarberForServices, setSelectedBarberForServices] = useState<string | null>(null);
   const [voiceSubTab, setVoiceSubTab] = useState<'FOUNDER_HELP' | 'HANDS_FREE_ALERTS'>('FOUNDER_HELP');
   const [serviceTranslationsVersion, setServiceTranslationsVersion] = useState(0);
   const [isTranslatingCustomService, setIsTranslatingCustomService] = useState(false);
@@ -3529,8 +3533,6 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
   // Authoritative salon bookings are loaded from PostgreSQL; no fabricated sample appointments.
   const [bookings, setBookings] = useState<BookingRecord[]>([]);
   const [stylistMetrics,setStylistMetrics]=useState<Array<{stylistName:string;completedBookings:number;completedRevenue:number;averageRating:number|null;repeatCustomerRate:number|null;topServices:Array<{name:string;count:number;percentage:number}>}>>([]);
-  const [performanceFrom,setPerformanceFrom]=useState(()=>new Date(Date.now()-29*86400000).toISOString().slice(0,10));
-  const [performanceTo,setPerformanceTo]=useState(()=>new Date().toISOString().slice(0,10));
   const [performanceNotice,setPerformanceNotice]=useState<string|null>(null);
   const [bookingsNotice, setBookingsNotice] = useState<BookingNoticeCode>(null);
   // Bookings the server refused to auto-complete; skipped so they are not retried every 20 seconds.
@@ -4493,12 +4495,11 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
 
 
   useEffect(()=>{let cancelled=false;const load=async()=>{try{
-    const query=new URLSearchParams({from:performanceFrom,to:performanceTo});
-    const res=await fetch(`/api/salons/${encodeURIComponent(currentSalon.id)}/stylist-performance?${query}`,{credentials:'include'});
+    const res=await fetch(`/api/salons/${encodeURIComponent(currentSalon.id)}/stylist-performance`,{credentials:'include'});
     const data=await res.json();if(!res.ok||!data?.ok)throw new Error(data?.error||'Performance data unavailable.');
     if(!cancelled){setStylistMetrics(Array.isArray(data.metrics)?data.metrics:[]);setPerformanceNotice(null);}
   }catch(err){if(!cancelled)setPerformanceNotice(err instanceof Error?err.message:'Performance data unavailable.');}};
-  void load();return()=>{cancelled=true;};},[currentSalon.id,performanceFrom,performanceTo]);
+  void load();return()=>{cancelled=true;};},[currentSalon.id]);
 
   const handleAddStylistLeave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -6480,10 +6481,8 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
 
             <div className="space-y-2.5">
               {sortedBookings.map((booking) => {
-                const chairTag =
-                  booking.chairLabel ||
-                  barberChairs[booking.barberName] ||
-                  `Chair #${Math.max(1, barbersList.indexOf(booking.barberName) + 1)}`;
+                const chairIndex = Math.max(0, barbersList.indexOf(booking.barberName));
+                const chairTag = displayChairLabel(booking.chairLabel || barberChairs[booking.barberName] || `Chair #${chairIndex + 1}`, ownerLang, chairIndex);
                 const duration = booking.durationMins || 35;
                 const isWalkInBusy = booking.sourceType === 'WALK_IN_BUSY';
 
@@ -7623,50 +7622,27 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
               </div>
             </PortalCard>
 
-            {/* Stylist Performance & Top Services Breakdown */}
-            <PortalCard
-              title={ui.barberPerfTitle}
-              kicker={ui.barberPerfKicker}
-            >
-              <div className="space-y-4">
+            {/* Individual Stylist Performance — lifetime PostgreSQL history */}
+            <PortalCard title={localizedOwnerText(ownerLang,'Stylist Performance','اسٹائلسٹ کی کارکردگی','أداء مصفف الشعر')} kicker={localizedOwnerText(ownerLang,'SELECT A STYLIST TO VIEW THEIR COMPLETE HISTORY','مکمل کارکردگی دیکھنے کے لیے اسٹائلسٹ منتخب کریں','اختر مصفف الشعر لعرض سجله الكامل')}>
+              <div className="space-y-3">
+                {performanceNotice && <p role="alert" className="text-xs text-[#F87171]">{performanceNotice}</p>}
                 <div className="flex flex-wrap gap-2">
-                  {['ALL', ...barbersList].map((barberOption) => {
-                    const active = selectedBarberForServices === barberOption;
-                    return (
-                      <button
-                        key={barberOption}
-                        type="button"
-                        onClick={() => setSelectedBarberForServices(barberOption)}
-                        className={`min-h-[44px] rounded-xl border px-3.5 py-2 text-xs font-mono font-bold transition ${
-                          active
-                            ? 'border-[#06B6D4] bg-[#0D1117] text-[#06B6D4]'
-                            : 'border-[#30363D] bg-[#0D1117] text-[#8B949E] hover:text-[#F0F6FC]'
-                        }`}
-                      >
-                        {barberOption === 'ALL' ? ui.allChairsCombined : barberOption}
-                      </button>
-                    );
-                  })}
+                  {barbersList.map(name => <button key={name} type="button" onClick={() => setSelectedBarberForServices(selectedBarberForServices===name?null:name)} aria-expanded={selectedBarberForServices===name} className={`min-h-[44px] rounded-xl border px-4 py-2 text-xs font-bold transition ${selectedBarberForServices===name?'border-[#06B6D4] bg-[#0D2138] text-[#06B6D4]':'border-[#30363D] bg-[#0D1117] text-[#C9D1D9] hover:border-[#06B6D4]'}`}>{name}</button>)}
                 </div>
-
-                <div className="flex flex-wrap gap-2 items-center">
-                  <label className="text-[11px] text-[#8B949E]">{localizedOwnerText(ownerLang,'From','از','من')} <input type="date" value={performanceFrom} onChange={e=>setPerformanceFrom(e.target.value)} className="ml-1 rounded border border-[#30363D] bg-[#0D1117] p-2 text-[#F0F6FC]"/></label>
-                  <label className="text-[11px] text-[#8B949E]">{localizedOwnerText(ownerLang,'To','تک','إلى')} <input type="date" min={performanceFrom} value={performanceTo} onChange={e=>setPerformanceTo(e.target.value)} className="ml-1 rounded border border-[#30363D] bg-[#0D1117] p-2 text-[#F0F6FC]"/></label>
-                </div>
-                <div className="flex flex-wrap gap-2">{['ALL',...barbersList].map(name=><button key={name} type="button" onClick={()=>setSelectedBarberForServices(name)} className={`min-h-[40px] rounded-xl border px-3 text-xs font-bold ${selectedBarberForServices===name?'border-[#06B6D4] text-[#06B6D4]':'border-[#30363D] text-[#8B949E]'}`}>{name==='ALL'?ui.allChairsCombined:name}</button>)}</div>
-                {performanceNotice&&<p role="alert" className="text-xs text-[#F87171]">{performanceNotice}</p>}
-                {(()=>{const rows=stylistMetrics.filter(x=>selectedBarberForServices==='ALL'||x.stylistName===selectedBarberForServices);if(!rows.length)return <p className="rounded-xl border border-[#30363D] p-4 text-xs text-[#8B949E]">{localizedOwnerText(ownerLang,'No completed booking data for this period.','اس مدت کے لیے مکمل بکنگ کا ڈیٹا موجود نہیں۔','لا توجد حجوزات مكتملة خلال هذه الفترة.')}</p>;
-                  return rows.map(row=><div key={row.stylistName} className="rounded-2xl border border-[#30363D] bg-[#0D1117] p-4 space-y-3">
-                    <h3 className="text-sm font-bold text-[#F0F6FC]">{row.stylistName}</h3>
+                {!selectedBarberForServices ? <p className="rounded-xl border border-[#30363D] p-4 text-xs text-[#8B949E]">{localizedOwnerText(ownerLang,'Select a stylist above to view their complete salon history.','مکمل سیلون ریکارڈ دیکھنے کے لیے اوپر اسٹائلسٹ منتخب کریں۔','اختر مصفف الشعر أعلاه لعرض سجله الكامل في الصالون.')}</p> : (() => {
+                  const row=stylistMetrics.find(x=>x.stylistName===selectedBarberForServices);
+                  if(!row)return <p className="rounded-xl border border-[#30363D] p-4 text-xs text-[#8B949E]">{localizedOwnerText(ownerLang,'No completed booking history recorded for this stylist yet.','اس اسٹائلسٹ کے لیے ابھی مکمل بکنگ کا ریکارڈ موجود نہیں۔','لا يوجد سجل حجوزات مكتملة لهذا المصفف حتى الآن.')}</p>;
+                  return <div className="rounded-2xl border border-[#30363D] bg-[#0D1117] p-4 space-y-3">
+                    <h3 className="text-base font-bold text-[#F0F6FC]">{row.stylistName}</h3>
+                    <p className="text-[10px] uppercase tracking-wide text-[#8B949E]">{localizedOwnerText(ownerLang,'Lifetime salon record · all saved years','سیلون کے ساتھ مکمل مدت کا ریکارڈ · تمام محفوظ سال','السجل الكامل مع الصالون · جميع السنوات المحفوظة')}</p>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      <div className="rounded-lg bg-[#161B22] p-3"><span className="text-[10px] text-[#8B949E]">{localizedOwnerText(ownerLang, 'Completed bookings', 'مکمل بکنگز', 'الحجوزات المكتملة')}</span><p className="text-lg font-bold">{row.completedBookings}</p></div>
-                      <div className="rounded-lg bg-[#161B22] p-3"><span className="text-[10px] text-[#8B949E]">{localizedOwnerText(ownerLang, 'Completed booking value', 'مکمل بکنگز کی مالیت', 'قيمة الحجوزات المكتملة')}</span><p className="text-lg font-bold">{row.completedRevenue.toLocaleString()}</p></div>
-                      <div className="rounded-lg bg-[#161B22] p-3"><span className="text-[10px] text-[#8B949E]">{localizedOwnerText(ownerLang, 'Average rating', 'اوسط ریٹنگ', 'متوسط التقييم')}</span><p className="text-lg font-bold">{row.averageRating===null?localizedOwnerText(ownerLang,'No reviews','کوئی جائزہ نہیں','لا توجد تقييمات'):row.averageRating.toFixed(2)+'/5'}</p></div>
-                      <div className="rounded-lg bg-[#161B22] p-3"><span className="text-[10px] text-[#8B949E]">{localizedOwnerText(ownerLang, 'Repeat-customer rate', 'دوبارہ آنے والے گاہکوں کی شرح', 'معدل العملاء المتكررين')}</span><p className="text-lg font-bold">{row.repeatCustomerRate===null?localizedOwnerText(ownerLang,'No data','کوئی ڈیٹا نہیں','لا توجد بيانات'):row.repeatCustomerRate+'%'}</p></div>
+                      <div className="rounded-lg bg-[#161B22] p-3"><span className="text-[10px] text-[#8B949E]">{localizedOwnerText(ownerLang,'Completed bookings','مکمل بکنگز','الحجوزات المكتملة')}</span><p className="text-lg font-bold">{row.completedBookings}</p></div>
+                      <div className="rounded-lg bg-[#161B22] p-3"><span className="text-[10px] text-[#8B949E]">{localizedOwnerText(ownerLang,'Completed booking value','مکمل بکنگز کی مالیت','قيمة الحجوزات المكتملة')}</span><p className="text-lg font-bold">{row.completedRevenue.toLocaleString()}</p></div>
+                      <div className="rounded-lg bg-[#161B22] p-3"><span className="text-[10px] text-[#8B949E]">{localizedOwnerText(ownerLang,'Average rating','اوسط ریٹنگ','متوسط التقييم')}</span><p className="text-lg font-bold">{row.averageRating===null?localizedOwnerText(ownerLang,'No reviews','کوئی جائزہ نہیں','لا توجد تقييمات'):row.averageRating.toFixed(2)+'/5'}</p></div>
+                      <div className="rounded-lg bg-[#161B22] p-3"><span className="text-[10px] text-[#8B949E]">{localizedOwnerText(ownerLang,'Repeat-customer rate','دوبارہ آنے والے گاہکوں کی شرح','معدل العملاء المتكررين')}</span><p className="text-lg font-bold">{row.repeatCustomerRate===null?localizedOwnerText(ownerLang,'No data','کوئی ڈیٹا نہیں','لا توجد بيانات'):row.repeatCustomerRate+'%'}</p></div>
                     </div>
-                    <div><p className="mb-2 text-[11px] font-bold uppercase text-[#06B6D4]">{localizedOwnerText(ownerLang,'Most requested services (share of completed services)','سب سے زیادہ طلب کی جانے والی سروسز (مکمل سروسز کا تناسب)','الخدمات الأكثر طلباً (نسبة الخدمات المكتملة)')}</p>
-                      {row.topServices.length?row.topServices.map(svc=><div key={svc.name} className="flex items-center justify-between border-b border-[#30363D] py-2 text-xs"><span>{svc.name}</span><span className="font-mono text-[#06B6D4]">{svc.percentage}% ({svc.count})</span></div>):<p className="text-xs text-[#8B949E]">{localizedOwnerText(ownerLang,'No service breakdown available.','سروسز کی تفصیل دستیاب نہیں۔','تفاصيل الخدمات غير متاحة.')}</p>}
-                    </div></div>);
+                    <div><p className="mb-2 text-[11px] font-bold uppercase text-[#06B6D4]">{localizedOwnerText(ownerLang,'Top services · share of completed services','مقبول سروسز · مکمل سروسز کا تناسب','أهم الخدمات · نسبة الخدمات المكتملة')}</p>{row.topServices.length?row.topServices.map(svc=><div key={svc.name} className="flex items-center justify-between border-b border-[#30363D] py-2 text-xs"><span>{svc.name}</span><span className="font-mono text-[#06B6D4]">{svc.percentage}% ({svc.count})</span></div>):<p className="text-xs text-[#8B949E]">{localizedOwnerText(ownerLang,'No service breakdown available.','سروسز کی تفصیل دستیاب نہیں۔','تفاصيل الخدمات غير متاحة.')}</p>}</div>
+                  </div>;
                 })()}
               </div>
             </PortalCard>
