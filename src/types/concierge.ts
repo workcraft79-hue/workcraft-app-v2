@@ -73,8 +73,10 @@ export interface StylistLeaveRecord {
   id: string;
   salonId: string;
   stylistName: string;
-  date: string;
-  startTime?: string;
+  date:string;
+  startDate?:string;
+  endDate?:string;
+  startTime?:string;
   endTime?: string;
   fullDay?: boolean;
   reason?: string;

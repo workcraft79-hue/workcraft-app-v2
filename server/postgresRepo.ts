@@ -1246,8 +1246,9 @@ export async function recordBookingInPostgres(params: {
           error: 'Selected stylist is not available for booking at this salon.',
         };
       }
-      const stylistUuid = styRes.rows[0].id;
-
+      const stylistUuid=styRes.rows[0].id;
+      const leaveConflict=await client.query<{id:string}>(`SELECT id FROM stylist_leaves WHERE salon_id=$1 AND stylist_id=$2::uuid AND lock_type='LEAVE' AND starts_at<$4::timestamptz AND ends_at>$3::timestamptz LIMIT 1`,[salonId,stylistUuid,params.startsAtIso,params.endsAtIso]);
+      if(leaveConflict.rows.length)return {ok:false as const,code:'OVERLAP' as const,error:'The selected stylist is on leave during this time. Please choose another stylist or time.'};
       const bkRes = await client.query<{ id: string }>(
         `INSERT INTO bookings (
            id, salon_id, client_id, stylist_id, booking_ref, services_snapshot,
@@ -3607,7 +3608,45 @@ export async function listReviewFeedbackFromPostgres(
   });
 }
 
-export interface UpsertStylistBlockInput {
+export interface UpsertStylistBlockInput
+export interface PgStylistPerformanceRow {
+  stylistName:string; completedBookings:number; completedRevenue:number;
+  averageRating:number|null; repeatCustomerRate:number|null;
+  topServices:Array<{name:string;count:number;percentage:number}>;
+}
+export async function getStylistPerformanceFromPostgres(salonId:string,actor:PgActorContext,fromDate:string,toDate:string):Promise<PgStylistPerformanceRow[]|null>{
+  assertOwnerOrFounderActor(actor,salonId,'getStylistPerformance'); if(!getPgPool())return null;
+  return withPgTransaction(actor,async(client)=>{
+    const result=await client.query<any>(`WITH completed AS (
+      SELECT b.id,b.stylist_id,b.client_id,b.total_price,b.completed_at,b.services_snapshot FROM bookings b
+      WHERE b.salon_id=$1 AND b.status='COMPLETED' AND b.completed_at >= $2::date AND b.completed_at < ($3::date+INTERVAL '1 day')
+    ), totals AS (
+      SELECT stylist_id,COUNT(*) AS completed_bookings,COALESCE(SUM(total_price),0) AS completed_revenue,
+      COUNT(DISTINCT client_id) AS unique_customers,
+      COUNT(DISTINCT client_id) FILTER(WHERE client_id IN(SELECT client_id FROM completed x WHERE x.stylist_id=completed.stylist_id GROUP BY client_id HAVING COUNT(*)>1)) AS repeat_customers
+      FROM completed GROUP BY stylist_id
+    ), ratings AS (
+      SELECT b.stylist_id,AVG(r.rating)::numeric(4,2) AS avg_rating FROM reviews_log r JOIN bookings b ON b.id=r.booking_id
+      WHERE r.salon_id=$1 AND r.rated_at IS NOT NULL AND b.status='COMPLETED' AND b.completed_at >= $2::date AND b.completed_at < ($3::date+INTERVAL '1 day') GROUP BY b.stylist_id
+    ), svc AS (
+      SELECT c.stylist_id,COALESCE(NULLIF(BTRIM(x->>'name'),''),'Unnamed service') AS service_name,COUNT(*) AS n
+      FROM completed c CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(c.services_snapshot)='array' THEN c.services_snapshot ELSE '[]'::jsonb END) x
+      GROUP BY c.stylist_id,COALESCE(NULLIF(BTRIM(x->>'name'),''),'Unnamed service')
+    ), ranked AS (
+      SELECT *,ROW_NUMBER() OVER(PARTITION BY stylist_id ORDER BY n DESC,service_name) rn,SUM(n) OVER(PARTITION BY stylist_id) all_services FROM svc
+    )
+    SELECT st.name stylist_name,t.completed_bookings,t.completed_revenue,r.avg_rating,
+      CASE WHEN t.unique_customers>0 THEN ROUND(t.repeat_customers::numeric*100/t.unique_customers,1) END repeat_rate,
+      COALESCE((SELECT jsonb_agg(jsonb_build_object('name',q.service_name,'count',q.n,'percentage',ROUND(q.n::numeric*100/NULLIF(q.all_services,0),1)) ORDER BY q.rn)
+      FROM ranked q WHERE q.stylist_id=st.id AND q.rn<=2),'[]'::jsonb) top_services
+    FROM totals t JOIN stylists st ON st.id=t.stylist_id LEFT JOIN ratings r ON r.stylist_id=t.stylist_id ORDER BY st.name`,
+    [salonId,fromDate,toDate]);
+    return result.rows.map((r:any)=>({stylistName:r.stylist_name,completedBookings:Number(r.completed_bookings),completedRevenue:Number(r.completed_revenue),
+      averageRating:r.avg_rating===null?null:Number(r.avg_rating),repeatCustomerRate:r.repeat_rate===null?null:Number(r.repeat_rate),topServices:Array.isArray(r.top_services)?r.top_services:[]}));
+  });
+}
+
+ {
   id?: string;
   salonId: string;
   stylistId: string;

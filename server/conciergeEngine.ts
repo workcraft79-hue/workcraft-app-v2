@@ -1840,7 +1840,8 @@ function isBarberBusyAtWindow(
 
   for (const lv of store.stylistLeaves || []) {
     if (lv.salonId !== salonId) continue;
-    if (lv.date !== resolvedTargetDate) continue;
+    const leaveStartDate=lv.startDate||lv.date,leaveEndDate=lv.endDate||lv.date;
+    if(resolvedTargetDate<leaveStartDate||resolvedTargetDate>leaveEndDate)continue;
     const normLeaveStylist = lv.stylistName.toLowerCase();
     if (sameStylist(normLeaveStylist, normTarget)) {
       if (lv.fullDay !== false && !lv.startTime && !lv.endTime) {
@@ -2527,9 +2528,7 @@ export function upsertClientProfile(
 export async function addStylistLeave(
   salonId: string,
   input: {
-    stylistName: string;
-    date: string;
-    startTime?: string;
+    stylistName:string; date?:string; startDate?:string; endDate?:string; startTime?:string;
     endTime?: string;
     fullDay?: boolean;
     reason?: string;
@@ -2538,11 +2537,11 @@ export async function addStylistLeave(
 ): Promise<SalonConciergeStateResponse> {
   const store = ensureStoreLoaded();
   const settings = ensureSalonExists(salonId);
-  const cleanStylist = sanitizePlainText(input.stylistName, 60);
-  const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(input.date || '') ? input.date : '';
-  if (!cleanStylist || !cleanDate) {
-    throw new Error('Stylist name and YYYY-MM-DD date are required.');
-  }
+  const cleanStylist=sanitizePlainText(input.stylistName,60);
+  const requestedStartDate=input.startDate||input.date||'',requestedEndDate=input.endDate||requestedStartDate;
+  const cleanDate=/^\d{4}-\d{2}-\d{2}$/.test(requestedStartDate)?requestedStartDate:'';
+  const cleanEndDate=/^\d{4}-\d{2}-\d{2}$/.test(requestedEndDate)?requestedEndDate:'';
+  if(!cleanStylist||!cleanDate||!cleanEndDate||cleanEndDate<cleanDate)throw new Error('Stylist name and a valid inclusive YYYY-MM-DD leave date range are required.');
   const fullDay = input.fullDay !== false && !(input.startTime && input.endTime);
   const cleanStartTime = input.startTime ? sanitizePlainText(input.startTime, 20) : undefined;
   const cleanEndTime = input.endTime ? sanitizePlainText(input.endTime, 20) : undefined;
@@ -2566,7 +2565,7 @@ export async function addStylistLeave(
       stylistId,
       lockType: 'LEAVE',
       startsAtIso: salonLocalMinutesToUtcIso(cleanDate, startMin, settings.timezoneOffsetHours),
-      endsAtIso: salonLocalMinutesToUtcIso(cleanDate, endMin, settings.timezoneOffsetHours),
+      endsAtIso: salonLocalMinutesToUtcIso(cleanEndDate, endMin, settings.timezoneOffsetHours),
       reason: cleanReason,
     });
   });
@@ -2577,8 +2576,8 @@ export async function addStylistLeave(
       : `lv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
     salonId,
     stylistName: cleanStylist,
-    date: cleanDate,
-    startTime: cleanStartTime,
+    date:cleanDate,startDate:cleanDate,endDate:cleanEndDate,
+    startTime:cleanStartTime,
     endTime: cleanEndTime,
     fullDay,
     reason: cleanReason,

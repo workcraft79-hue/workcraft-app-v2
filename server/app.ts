@@ -111,6 +111,7 @@ import {
   createPublicFlowSalonActor,
   derivePgActorFromAuthUser,
   getPendingReviewFromPostgres,
+  getStylistPerformanceFromPostgres,
   isPostgresConfigured,
   listReviewFeedbackFromPostgres,
   listSalonBookingsFromPostgres,
@@ -1610,6 +1611,19 @@ export function createApiApp(port = 3000): express.Express {
       }
     }
   );
+
+
+  app.get('/api/salons/:salonId/stylist-performance',requireAuth,requireSalonTenantAccess(false),async(req:AuthenticatedRequest,res)=>{
+    try{
+      const salonId=req.params.salonId,actor=derivePgActorFromAuthUser(req.authUser!,{targetSalonId:salonId});
+      const fromDate=typeof req.query.from==='string'?req.query.from:new Date(Date.now()-29*86400000).toISOString().slice(0,10);
+      const toDate=typeof req.query.to==='string'?req.query.to:new Date().toISOString().slice(0,10);
+      if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(fromDate)||!/^\\d{4}-\\d{2}-\\d{2}$/.test(toDate)||fromDate>toDate)return res.status(400).json({ok:false,error:'A valid from/to date range is required.'});
+      const metrics=await getStylistPerformanceFromPostgres(salonId,actor,fromDate,toDate);
+      if(!metrics)return res.status(503).json({ok:false,error:'Performance database is unavailable.'});
+      return res.json({ok:true,from:fromDate,to:toDate,metrics});
+    }catch(err){if(err instanceof PgContextError)return res.status(403).json({ok:false,error:err.message});console.error('Failed to load stylist performance:',err);return res.status(500).json({ok:false,error:'Failed to load stylist performance.'});}
+  });
 
   // Owner/Founder booking queue. PostgreSQL is the source of truth: a database problem is
   // reported as an error, never as an empty queue.

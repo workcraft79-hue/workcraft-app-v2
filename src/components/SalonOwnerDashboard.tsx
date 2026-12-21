@@ -1987,6 +1987,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
   const [conciergeState, setConciergeState] = useState<SalonConciergeStateResponse | null>(null);
   const [leaveStylistName, setLeaveStylistName] = useState('');
   const [leaveDate, setLeaveDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [leaveEndDate,setLeaveEndDate]=useState(()=>new Date().toISOString().slice(0,10));
   const [leaveFullDay, setLeaveFullDay] = useState(true);
   const [leaveStartTime, setLeaveStartTime] = useState('12:00 PM');
   const [leaveEndTime, setLeaveEndTime] = useState('04:00 PM');
@@ -3518,6 +3519,10 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
 
   // Authoritative salon bookings are loaded from PostgreSQL; no fabricated sample appointments.
   const [bookings, setBookings] = useState<BookingRecord[]>([]);
+  const [stylistMetrics,setStylistMetrics]=useState<Array<{stylistName:string;completedBookings:number;completedRevenue:number;averageRating:number|null;repeatCustomerRate:number|null;topServices:Array<{name:string;count:number;percentage:number}>}>>([]);
+  const [performanceFrom,setPerformanceFrom]=useState(()=>new Date(Date.now()-29*86400000).toISOString().slice(0,10));
+  const [performanceTo,setPerformanceTo]=useState(()=>new Date().toISOString().slice(0,10));
+  const [performanceNotice,setPerformanceNotice]=useState<string|null>(null);
   const [bookingsNotice, setBookingsNotice] = useState<BookingNoticeCode>(null);
   // Bookings the server refused to auto-complete; skipped so they are not retried every 20 seconds.
   const rejectedAutoCompleteIdsRef = useRef<Set<string>>(new Set());
@@ -4477,6 +4482,15 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
     };
   }, [publicCodeChecked, resolvedSalonPublicCode]);
 
+
+  useEffect(()=>{let cancelled=false;const load=async()=>{try{
+    const query=new URLSearchParams({from:performanceFrom,to:performanceTo});
+    const res=await fetch(`/api/salons/${encodeURIComponent(currentSalon.id)}/stylist-performance?${query}`,{credentials:'include'});
+    const data=await res.json();if(!res.ok||!data?.ok)throw new Error(data?.error||'Performance data unavailable.');
+    if(!cancelled){setStylistMetrics(Array.isArray(data.metrics)?data.metrics:[]);setPerformanceNotice(null);}
+  }catch(err){if(!cancelled)setPerformanceNotice(err instanceof Error?err.message:'Performance data unavailable.');}};
+  void load();return()=>{cancelled=true;};},[currentSalon.id,performanceFrom,performanceTo]);
+
   const handleAddStylistLeave = async (e: React.FormEvent) => {
     e.preventDefault();
     const targetStylist = leaveStylistName || barbersList[0];
@@ -4491,8 +4505,8 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             stylistName: targetStylist,
-            date: leaveDate,
-            fullDay: leaveFullDay,
+            date:leaveDate,startDate:leaveDate,endDate:leaveEndDate||leaveDate,
+            fullDay:leaveFullDay,
             startTime: leaveFullDay ? undefined : leaveStartTime,
             endTime: leaveFullDay ? undefined : leaveEndTime,
             reason: leaveReason.trim() || undefined,
@@ -5154,111 +5168,6 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
     }
   };
 
-  const BARBER_SERVICE_STATS: Record<
-    string,
-    { topServices: string[]; favRate: string; repeatRate: string; clientLove: string }
-  > = {
-    ALL: {
-      topServices: ['1. Skin Fade Haircut (48%)', '2. Beard Sculpt & Shape (31%)', '3. Detox Charcoal Facial (21%)'],
-      favRate: '94% Positive Rating',
-      repeatRate: '68% Repeat Retention',
-      clientLove: 'Skin Fade + Beard Combo is the #1 booked service across all chairs',
-    },
-    'Tariq (Master Barber)': {
-      topServices: ['1. Master Razor Fade (62%)', '2. Royal Hot Towel Shave (28%)', '3. Beard Lineup (10%)'],
-      favRate: '98% Top Rated',
-      repeatRate: '82% High Retention',
-      clientLove: 'Most requested for sharp master razor fades and executive shaves',
-    },
-    'Kamran (Fade Specialist)': {
-      topServices: ['1. Low Taper Fade (54%)', '2. Beard Sculpt (32%)', '3. Hair Texture Wash (14%)'],
-      favRate: '92% Positive Rating',
-      repeatRate: '71% Repeat',
-      clientLove: 'Gen-Z & youth favorite for trending modern taper fades',
-    },
-    'Hamza (Groom & Beard Specialist)': {
-      topServices: ['1. Groom Executive Package (45%)', '2. Charcoal Detox Facial (35%)', '3. Beard Sculpt (20%)'],
-      favRate: '96% Positive Rating',
-      repeatRate: '75% High Retention',
-      clientLove: 'Highest revenue per chair: specialized in wedding & groom packages',
-    },
-    'Zeeshan (Colorist & Stylist)': {
-      topServices: ['1. Ash Blonde Color / Bleach (51%)', '2. Keratin Treatment (31%)', '3. Scissors Styling (18%)'],
-      favRate: '91% Positive Rating',
-      repeatRate: '64% Repeat',
-      clientLove: 'Specialist for high-ticket coloring, hair dyes, and chemical hair care',
-    },
-  };
-
-  const getLocalizedBarberStats = (
-    barberOption: string,
-    lang: VoiceLang,
-    bookingCount: number,
-    chairName: string
-  ) => {
-    const base = BARBER_SERVICE_STATS[barberOption];
-    if (lang === 'en') {
-      return (
-        base || {
-          topServices: [
-            '1. Master Haircut & Skin Fade (52%)',
-            '2. Classic Beard Trim & Sculpt (31%)',
-            '3. Charcoal Detox Facial (17%)',
-          ],
-          favRate: '95% Positive Rating',
-          repeatRate: `${Math.min(88, 66 + bookingCount * 4)}% Repeat Retention`,
-          clientLove: `${barberOption} (${chairName}) holds strong repeat demand across regular grooming appointments.`,
-        }
-      );
-    }
-    const pct = Math.min(88, 66 + bookingCount * 4);
-    if (lang === 'ur') {
-      if (barberOption === 'ALL') {
-        return {
-          topServices: [
-            '1. سکن فیڈ ہیئر کٹ (48%)',
-            '2. داڑھی کی سیٹنگ اور شیپ (31%)',
-            '3. چارکول ڈیٹوکس فیشل (21%)',
-          ],
-          favRate: '94% مثبت ریٹنگ',
-          repeatRate: '68% مستقل گاہک',
-          clientLove: 'تمام کرسیوں پر سکن فیڈ اور داڑھی کومبو سب سے زیادہ بک ہونے والی سروس ہے۔',
-        };
-      }
-      return {
-        topServices: [
-          `1. ${getLocalizedServiceName('Master Haircut & Skin Fade', 'ur')} (52%)`,
-          `2. ${getLocalizedServiceName('Classic Beard Trim & Sculpt', 'ur')} (31%)`,
-          `3. ${getLocalizedServiceName('Charcoal Deep Detox Facial', 'ur')} (17%)`,
-        ],
-        favRate: '95% مثبت ریٹنگ',
-        repeatRate: `${pct}% مستقل گاہک`,
-        clientLove: `${barberOption} (${chairName}) کے پاس باقاعدہ آنے والے گاہکوں کی مضبوط مانگ ہے۔`,
-      };
-    }
-    if (barberOption === 'ALL') {
-      return {
-        topServices: [
-          '1. قص شعر وتدرج سكين فيد (48%)',
-          '2. تحديد وتشذيب اللحية (31%)',
-          '3. تنظيف بشرة عميق بالفحم (21%)',
-        ],
-        favRate: '94% تقييم إيجابي',
-        repeatRate: '68% عودة العملاء',
-        clientLove: 'باقة قص الشعر مع تشذيب اللحية هي الخدمة الأكثر طلباً على جميع الكراسي.',
-      };
-    }
-    return {
-      topServices: [
-        `1. ${getLocalizedServiceName('Master Haircut & Skin Fade', 'ar')} (52%)`,
-        `2. ${getLocalizedServiceName('Classic Beard Trim & Sculpt', 'ar')} (31%)`,
-        `3. ${getLocalizedServiceName('Charcoal Deep Detox Facial', 'ar')} (17%)`,
-      ],
-      favRate: '95% تقييم إيجابي',
-      repeatRate: `${pct}% عودة العملاء`,
-      clientLove: `يحظى ${barberOption} (${chairName}) بطلب متكرر ومرتفع من العملاء الدائمين.`,
-    };
-  };
 
   // Query 1 (New): Founder-to-Salon-Owner Official Message rendered strictly in Owner's Onboarding / Preferred Language
   const getFounderNoticeForOwner = (lang: VoiceLang) => {
@@ -7688,19 +7597,17 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                   </button>
                 </form>
                 {showStaffLimitDialog && (
-                  <div className="rounded-xl border border-[#D29922]/50 bg-[#D29922]/10 p-4 space-y-3" role="alertdialog" aria-modal="true">
+                  <div dir={isOwnerRtl?'rtl':'ltr'} className={`rounded-xl border border-[#D29922]/50 bg-[#D29922]/10 p-4 space-y-3 ${isOwnerRtl?'text-right':'text-left'}`} role="alertdialog" aria-modal="true">
                     <div className="flex items-start justify-between gap-3">
                       <div>
-                        <p className="text-sm font-bold text-[#F0F6FC]">Active stylist limit reached</p>
-                        <p className="text-xs text-[#C9D1D9] mt-1">
-                          Your {currentSalon.planId === 'STARTER' ? 'Starter' : currentSalon.planId === 'GROWTH' ? 'Growth' : currentSalon.planId === 'VIP' ? 'VIP' : 'Custom'} package allows up to {activeStylistLimit} active stylists. Remove or deactivate an active stylist to free a slot, or upgrade your package.
-                        </p>
+                        <p className="text-sm font-bold text-[#F0F6FC]">{ownerLang==='ur'?'فعال اسٹائلسٹس کی حد':ownerLang==='ar'?'الحد الأقصى لمصففي الشعر':'Active stylist limit reached'}</p>
+                        <p className="text-xs text-[#C9D1D9] mt-1">{ownerLang==='ur'? `آپ کے پیکیج میں زیادہ سے زیادہ ${activeStylistLimit} فعال اسٹائلسٹس کی اجازت ہے۔ جگہ بنانے کے لیے کسی فعال اسٹائلسٹ کو غیر فعال کریں یا پیکیج اپ گریڈ کریں۔`:ownerLang==='ar'? `تسمح باقتك بحد أقصى قدره ${activeStylistLimit} من مصففي الشعر النشطين. عطّل أحدهم لإتاحة مكان أو قم بترقية باقتك.`: `Your ${currentSalon.planId} package allows up to ${activeStylistLimit} active stylists. Deactivate one to free a slot or upgrade your package.`}</p>
                       </div>
-                      <button type="button" onClick={() => setShowStaffLimitDialog(false)} className="text-[#8B949E] hover:text-[#F0F6FC]" aria-label="Close limit message">✕</button>
+                      <button type="button" onClick={() => setShowStaffLimitDialog(false)} className="text-[#8B949E] hover:text-[#F0F6FC]" aria-label={ownerLang==='ur'?'پیغام بند کریں':ownerLang==='ar'?'إغلاق الرسالة':'Close limit message'}>✕</button>
                     </div>
                     <div className="flex flex-wrap gap-2">
-                      <button type="button" onClick={() => setShowStaffLimitDialog(false)} className="rounded-lg border border-[#30363D] px-3 py-2 text-xs text-[#F0F6FC]">Close</button>
-                      <button type="button" onClick={() => { setShowStaffLimitDialog(false); setShowPackageForm(true); }} className="rounded-lg bg-[#D29922] px-3 py-2 text-xs font-bold text-[#0D1117]">View upgrade options</button>
+                      <button type="button" onClick={() => setShowStaffLimitDialog(false)} className="rounded-lg border border-[#30363D] px-3 py-2 text-xs text-[#F0F6FC]">{ownerLang==='ur'?'بند کریں':ownerLang==='ar'?'إغلاق':'Close'}</button>
+                      <button type="button" onClick={() => {setShowStaffLimitDialog(false);setShowPackageForm(true);}} className="rounded-lg bg-[#D29922] px-3 py-2 text-xs font-bold text-[#0D1117]">{ownerLang==='ur'?'اپ گریڈ کے اختیارات':ownerLang==='ar'?'خيارات الترقية':'View upgrade options'}</button>
                     </div>
                   </div>
                 )}
@@ -7733,66 +7640,31 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                   })}
                 </div>
 
-                {(() => {
-                  const barberBookings = bookings.filter(
-                    (b) => selectedBarberForServices === 'ALL' || b.barberName === selectedBarberForServices
-                  );
-                  const stats = getLocalizedBarberStats(
-                    selectedBarberForServices,
-                    ownerLang,
-                    barberBookings.length,
-                    barberChairs[selectedBarberForServices] || 'Floor Chair'
-                  );
-
-                  return (
-                    <div className="rounded-2xl border border-[#30363D] bg-[#0D1117] p-4 space-y-3">
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div className="rounded-xl border border-[#116329] bg-[#0D3822] p-3">
-                          <span className="text-[10px] font-mono uppercase text-[#8B949E] block">
-                            {ui.clientRatingLabel}
-                          </span>
-                          <p className="text-sm font-black font-mono text-[#3FB950] mt-0.5 flex items-center gap-1.5">
-                            <Award className="size-4 shrink-0" />
-                            <span>{stats.favRate}</span>
-                          </p>
-                        </div>
-                        <div className="rounded-xl border border-[#30363D] bg-[#161B22] p-3">
-                          <span className="text-[10px] font-mono uppercase text-[#8B949E] block">
-                            {ui.repeatRateLabel}
-                          </span>
-                          <p className="text-sm font-black font-mono text-[#D29922] mt-0.5 flex items-center gap-1.5">
-                            <TrendingUp className="size-4 shrink-0" />
-                            <span>{stats.repeatRate}</span>
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <span className="text-[11px] font-mono font-bold uppercase text-[#06B6D4] block">
-                          {ui.mostRequestedServicesLabel}
-                        </span>
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                          {stats.topServices.map((svc) => (
-                            <div
-                              key={svc}
-                              className="rounded-xl border border-[#30363D] bg-[#161B22] px-3 py-2 text-xs font-sans text-[#F0F6FC]"
-                            >
-                              {svc}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-
-                      <p className="text-xs text-[#8B949E] font-sans">{stats.clientLove}</p>
+                <div className="flex flex-wrap gap-2 items-center">
+                  <label className="text-[11px] text-[#8B949E]">From <input type="date" value={performanceFrom} onChange={e=>setPerformanceFrom(e.target.value)} className="ml-1 rounded border border-[#30363D] bg-[#0D1117] p-2 text-[#F0F6FC]"/></label>
+                  <label className="text-[11px] text-[#8B949E]">To <input type="date" min={performanceFrom} value={performanceTo} onChange={e=>setPerformanceTo(e.target.value)} className="ml-1 rounded border border-[#30363D] bg-[#0D1117] p-2 text-[#F0F6FC]"/></label>
+                </div>
+                <div className="flex flex-wrap gap-2">{['ALL',...barbersList].map(name=><button key={name} type="button" onClick={()=>setSelectedBarberForServices(name)} className={`min-h-[40px] rounded-xl border px-3 text-xs font-bold ${selectedBarberForServices===name?'border-[#06B6D4] text-[#06B6D4]':'border-[#30363D] text-[#8B949E]'}`}>{name==='ALL'?ui.allChairsCombined:name}</button>)}</div>
+                {performanceNotice&&<p role="alert" className="text-xs text-[#F87171]">{performanceNotice}</p>}
+                {(()=>{const rows=stylistMetrics.filter(x=>selectedBarberForServices==='ALL'||x.stylistName===selectedBarberForServices);if(!rows.length)return <p className="rounded-xl border border-[#30363D] p-4 text-xs text-[#8B949E]">No completed booking data for this period.</p>;
+                  return rows.map(row=><div key={row.stylistName} className="rounded-2xl border border-[#30363D] bg-[#0D1117] p-4 space-y-3">
+                    <h3 className="text-sm font-bold text-[#F0F6FC]">{row.stylistName}</h3>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <div className="rounded-lg bg-[#161B22] p-3"><span className="text-[10px] text-[#8B949E]">Completed bookings</span><p className="text-lg font-bold">{row.completedBookings}</p></div>
+                      <div className="rounded-lg bg-[#161B22] p-3"><span className="text-[10px] text-[#8B949E]">Completed booking value</span><p className="text-lg font-bold">{row.completedRevenue.toLocaleString()}</p></div>
+                      <div className="rounded-lg bg-[#161B22] p-3"><span className="text-[10px] text-[#8B949E]">Average rating</span><p className="text-lg font-bold">{row.averageRating===null?'No reviews':row.averageRating.toFixed(2)+'/5'}</p></div>
+                      <div className="rounded-lg bg-[#161B22] p-3"><span className="text-[10px] text-[#8B949E]">Repeat-customer rate</span><p className="text-lg font-bold">{row.repeatCustomerRate===null?'No data':row.repeatCustomerRate+'%'}</p></div>
                     </div>
-                  );
+                    <div><p className="mb-2 text-[11px] font-bold uppercase text-[#06B6D4]">Most requested services (share of completed services)</p>
+                      {row.topServices.length?row.topServices.map(svc=><div key={svc.name} className="flex items-center justify-between border-b border-[#30363D] py-2 text-xs"><span>{svc.name}</span><span className="font-mono text-[#06B6D4]">{svc.percentage}% ({svc.count})</span></div>):<p className="text-xs text-[#8B949E]">No service breakdown available.</p>}
+                    </div></div>);
                 })()}
               </div>
             </PortalCard>
 
             {/* Stylist Leaves & Off-Hours Manager */}
             <PortalCard
-              title="Stylist Leaves & Schedule Off-Blocks"
+              title="Stylist Leave & Schedule Blocks"
               kicker="REAL-TIME AVAILABILITY EXCLUSIONS"
             >
               <div className="space-y-4">
@@ -7816,14 +7688,11 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                   </label>
 
                   <label className="space-y-1 block">
-                    <span className="text-[11px] font-mono text-[#8B949E]">Date</span>
-                    <input
-                      type="date"
-                      dir="ltr"
-                      value={leaveDate}
-                      onChange={(e) => setLeaveDate(e.target.value)}
-                      className="w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-3 text-xs font-mono text-[#F0F6FC]"
-                    />
+                    <span className="text-[11px] font-mono text-[#8B949E]">Start date</span>
+                    <input type="date" dir="ltr" value={leaveDate} onChange={e=>{setLeaveDate(e.target.value);if(leaveEndDate<e.target.value)setLeaveEndDate(e.target.value);}} className="w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-3 text-xs font-mono text-[#F0F6FC]"/>
+                  </label>
+                  <label className="space-y-1 block"><span className="text-[11px] font-mono text-[#8B949E]">End date (inclusive)</span>
+                    <input type="date" dir="ltr" min={leaveDate} value={leaveEndDate} onChange={e=>setLeaveEndDate(e.target.value)} className="w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-3 text-xs font-mono text-[#F0F6FC]"/>
                   </label>
 
                   <label className="space-y-1 block">

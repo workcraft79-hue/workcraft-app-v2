@@ -152,7 +152,7 @@ const EN_FLOW_COPY: FlowCopy = {
   selectServices: '1. Select Services',
   selectDate: '2. Choose Date',
   selectTime: '3. Arrival Time',
-  selectBarber: '4. Available Barber',
+  selectBarber: '4. Available Stylist',
   yourDetails: '5. Your Details',
   yourNamePlaceholder: 'Enter your full name',
   yourPhoneLabel: 'WhatsApp Number',
@@ -250,7 +250,7 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
     selectServices: '1. Services Chunein',
     selectDate: '2. Tareekh (Date) Chunein',
     selectTime: '3. Aane Ka Waqt (Arrival)',
-    selectBarber: '4. Dastyab Barber Chunein',
+    selectBarber: '4. Dastyab Stylist Chunein',
     yourDetails: '5. Aap Ki Maloomat',
     yourNamePlaceholder: 'Apna mukammal naam likhein',
     yourPhoneLabel: 'WhatsApp Number',
@@ -2787,7 +2787,7 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                   </section>
                 )}
 
-                {/* 4. Available Barber Selection */}
+                {/* 4. Available Stylist Selection */}
                 {currentSlotObj && (
                   <section className="space-y-2">
                     <h2 className="text-xs font-mono font-bold uppercase tracking-wide text-[#8B949E] flex items-center gap-1.5">
