@@ -209,9 +209,9 @@ export const SEEDED_PUBLIC_CODES: Record<string, string> = {
 };
 
 export const PLAN_QUOTAS: Record<SalonPackageTier, { limit: number; grace: number }> = {
-  STARTER: { limit: 750, grace: 50 },
-  PRO: { limit: 1500, grace: 100 },
-  'PRO++': { limit: 3000, grace: 200 },
+  STARTER: { limit: 500, grace: 50 },
+  PRO: { limit: 1000, grace: 100 },
+  'PRO++': { limit: 2000, grace: 200 },
   CUSTOM: { limit: 10000, grace: 1000 },
 };
 
