@@ -675,7 +675,7 @@ export const SalonRetentionSettingsPanel: React.FC<SalonRetentionSettingsPanelPr
           </div>
         </div>
 
-        {/* Monthly Booking Usage Meter (750 / 1,500 / 3,000 / >3,000 Custom) */}
+        {/* Monthly Booking Usage Meter (500 / 1,000 / 2,000 / Custom) */}
         {conciergeState.usageMeter && (
           <div className="rounded-xl border border-[#30363D] bg-[#0D1117] p-3.5 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
