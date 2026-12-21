@@ -289,6 +289,11 @@ test(
       );
       assert.equal(connectionRole.rows.length, 1, 'Expected to identify the staging integration database role');
       assert.equal(
+        connectionRole.rows[0].role_name,
+        'workcraft_staging_verify',
+        'Staging integration tests must connect directly as workcraft_staging_verify'
+      );
+      assert.equal(
         connectionRole.rows[0].bypass_rls,
         false,
         `Staging integration connection role ${connectionRole.rows[0].role_name} must not bypass RLS`
