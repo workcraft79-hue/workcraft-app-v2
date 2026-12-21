@@ -276,6 +276,11 @@ test(
         [tokenHash, bookingId, salonId]
       );
 
+      // Exercise PUBLIC_FLOW under the same least-privilege role used by the app.
+      // The staging test connection may authenticate as the database owner; without
+      // SET ROLE, PostgreSQL bypasses RLS and the denial assertions are meaningless.
+      await client.query('SET LOCAL ROLE staging_app_role');
+
       // Switch transaction context to PUBLIC_FLOW scoped to this booking + token
       await setSignedActorContext(client, {
         role: 'PUBLIC_FLOW',
