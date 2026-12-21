@@ -939,7 +939,11 @@ export async function persistPostgresSnapshotMirror(
 export async function syncSalonStylistsInPostgres(
   salonId: string,
   barbers: string[],
-  actor: PgActorContext
+  actor: PgActorContext,
+  options: {
+    chairAssignments?: Record<string, string>;
+    rename?: { from: string; to: string };
+  } = {}
 ): Promise<void> {
   assertOwnerOrFounderActor(actor, salonId, 'syncSalonStylistsInPostgres');
 
@@ -950,26 +954,82 @@ export async function syncSalonStylistsInPostgres(
     .map((b) => (typeof b === 'string' ? b.trim() : ''))
     .filter(Boolean)
     .slice(0, 30);
-  if (cleaned.length === 0) return;
+  if (cleaned.length === 0) {
+    throw new Error('At least one active stylist is required.');
+  }
+  const normalized = cleaned.map((name) => name.toLocaleLowerCase());
+  if (new Set(normalized).size !== normalized.length) {
+    throw new Error('Stylist names must be unique.');
+  }
 
   await withPgTransaction(actor, async (client) => {
-    for (const name of cleaned) {
+    const rename = options.rename;
+    if (rename?.from?.trim() && rename?.to?.trim() &&
+        rename.from.trim().toLocaleLowerCase() !== rename.to.trim().toLocaleLowerCase()) {
+      const oldRes = await client.query<{ id: string }>(
+        `SELECT id FROM stylists
+         WHERE salon_id = $1 AND LOWER(BTRIM(name)) = LOWER(BTRIM($2))
+         LIMIT 1 FOR UPDATE`,
+        [salonId, rename.from.trim()]
+      );
+      if (oldRes.rows.length === 0) {
+        throw new Error('The stylist being edited could not be found. Refresh the roster and try again.');
+      }
+      const duplicateRes = await client.query<{ id: string }>(
+        `SELECT id FROM stylists
+         WHERE salon_id = $1 AND LOWER(BTRIM(name)) = LOWER(BTRIM($2))
+         LIMIT 1 FOR UPDATE`,
+        [salonId, rename.to.trim()]
+      );
+      if (duplicateRes.rows.some((row) => row.id !== oldRes.rows[0].id)) {
+        throw new Error('A stylist with this name already exists.');
+      }
+      const chairLabel = String(options.chairAssignments?.[rename.to] || '').trim();
       await client.query(
-        `INSERT INTO stylists (salon_id, name, active)
-         VALUES ($1, $2, TRUE)
-         ON CONFLICT (salon_id, name) DO UPDATE SET active = TRUE`,
-        [salonId, name]
+        `UPDATE stylists
+            SET name = $3,
+                chair_label = CASE WHEN $4 <> '' THEN $4 ELSE chair_label END,
+                active = TRUE
+          WHERE salon_id = $1 AND id = $2`,
+        [salonId, oldRes.rows[0].id, rename.to.trim(), chairLabel]
       );
     }
-    // The owner's list is the complete staff list: anyone no longer on it stops being bookable.
-    // Rows are kept (not deleted) so past bookings still point at their stylist.
+
+    for (const name of cleaned) {
+      const chairLabel = String(options.chairAssignments?.[name] || '').trim();
+      const existing = await client.query<{ id: string }>(
+        `SELECT id FROM stylists
+         WHERE salon_id = $1 AND LOWER(BTRIM(name)) = LOWER(BTRIM($2))
+         LIMIT 1 FOR UPDATE`,
+        [salonId, name]
+      );
+      if (existing.rows[0]?.id) {
+        await client.query(
+          `UPDATE stylists
+              SET name = $3,
+                  chair_label = CASE WHEN $4 <> '' THEN $4 ELSE chair_label END,
+                  active = TRUE
+            WHERE salon_id = $1 AND id = $2`,
+          [salonId, existing.rows[0].id, name, chairLabel]
+        );
+      } else {
+        await client.query(
+          `INSERT INTO stylists (salon_id, name, chair_label, active)
+           VALUES ($1, $2, COALESCE(NULLIF($3, ''), 'Chair 1'), TRUE)`,
+          [salonId, name, chairLabel]
+        );
+      }
+    }
+
+    // Deactivate missing staff, but retain their rows so historical bookings,
+    // service links, and audit records remain intact.
     await client.query(
       `UPDATE stylists
           SET active = FALSE
         WHERE salon_id = $1
           AND active = TRUE
           AND LOWER(BTRIM(name)) <> ALL($2::text[])`,
-      [salonId, cleaned.map((n) => n.toLowerCase())]
+      [salonId, normalized]
     );
   });
 }
