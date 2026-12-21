@@ -1028,6 +1028,17 @@ function createStatefulMockPgPool(initial?: Partial<DbStateSnapshot>) {
         return { rows: [{ id: cli.id }], rowCount: 1 };
       }
 
+      if (sql.startsWith('SELECT id FROM stylist_leaves WHERE salon_id=$1 AND stylist_id=$2::uuid')) {
+        const [salonId, stylistId, startsAt, endsAt] = params as [string, string, string, string];
+        if (!canSeeSalonRow(salonId, 'stylist_leaves')) throw new Error('RLS denied stylist leave select');
+        const conflict = state.stylistLeaves?.find((leave: any) =>
+          leave.salon_id === salonId && leave.stylist_id === stylistId && leave.lock_type === 'LEAVE' &&
+          new Date(leave.ends_at).getTime() > new Date(startsAt).getTime() &&
+          new Date(leave.starts_at).getTime() < new Date(endsAt).getTime()
+        );
+        return conflict ? { rows: [{ id: conflict.id }], rowCount: 1 } : { rows: [], rowCount: 0 };
+      }
+
       if (sql.startsWith('INSERT INTO bookings ( id, salon_id,')) {
         const [
           id,
