@@ -461,6 +461,8 @@ test(
     const suffix = crypto.randomBytes(4).toString('hex');
     const salonId = `it-quota-${suffix}`;
     const publicCode = `wc_itq_${suffix}`;
+    // The token-insert RLS policy rejects expired tokens; keep this fixture relative to test time.
+    const accessTokenExpiresAtIso = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
 
     const seedClient = await pool.connect();
     try {
@@ -505,7 +507,7 @@ test(
         billingMonth: '2026-12',
         monthlyLimit: 1,
         accessTokenHash: crypto.createHash('sha256').update(`tok-unk-${suffix}`).digest('hex'),
-        accessTokenExpiresAtIso: '2026-12-18T06:30:00.000Z',
+        accessTokenExpiresAtIso,
       });
       assert.equal(unknownStylistRes.ok, false);
       if (!unknownStylistRes.ok) {
@@ -531,7 +533,7 @@ test(
         billingMonth: '2026-12',
         monthlyLimit: 1,
         accessTokenHash: crypto.createHash('sha256').update(`tok-ok-${suffix}`).digest('hex'),
-        accessTokenExpiresAtIso: '2026-12-18T07:30:00.000Z',
+        accessTokenExpiresAtIso,
       });
       assert.equal(firstRes.ok, true, `First staging booking failed: ${JSON.stringify(firstRes)}`);
 
@@ -554,7 +556,7 @@ test(
         billingMonth: '2026-12',
         monthlyLimit: 1,
         accessTokenHash: crypto.createHash('sha256').update(`tok-over-${suffix}`).digest('hex'),
-        accessTokenExpiresAtIso: '2026-12-18T08:30:00.000Z',
+        accessTokenExpiresAtIso,
       });
       assert.equal(secondRes.ok, false);
       if (!secondRes.ok) {
