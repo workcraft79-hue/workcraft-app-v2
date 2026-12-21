@@ -954,9 +954,9 @@ export async function syncSalonStylistsInPostgres(
     .map((b) => (typeof b === 'string' ? b.trim() : ''))
     .filter(Boolean)
     .slice(0, 30);
-  if (cleaned.length === 0) {
-    throw new Error('At least one active stylist is required.');
-  }
+  // The authenticated owner API rejects an empty roster. Keep this helper
+  // tolerant of empty seed/import payloads so existing founder tooling remains compatible.
+  if (cleaned.length === 0) return;
   const normalized = cleaned.map((name) => name.toLocaleLowerCase());
   if (new Set(normalized).size !== normalized.length) {
     throw new Error('Stylist names must be unique.');
