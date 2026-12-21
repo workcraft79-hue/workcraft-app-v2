@@ -3608,7 +3608,6 @@ export async function listReviewFeedbackFromPostgres(
   });
 }
 
-export interface UpsertStylistBlockInput
 export interface PgStylistPerformanceRow {
   stylistName:string; completedBookings:number; completedRevenue:number;
   averageRating:number|null; repeatCustomerRate:number|null;
@@ -3646,7 +3645,7 @@ export async function getStylistPerformanceFromPostgres(salonId:string,actor:PgA
   });
 }
 
- {
+export interface UpsertStylistBlockInput {
   id?: string;
   salonId: string;
   stylistId: string;
