@@ -2583,14 +2583,10 @@ export function createApiApp(port = 3000): express.Express {
       try {
         const { salonId, bookingId } = req.params;
         const rawStatus = sanitizePlainText(req.body?.status, 24).toUpperCase();
-        const nextStatus: 'CONFIRMED' | 'IN_CHAIR' | 'COMPLETED' | 'CANCELED' =
-          rawStatus === 'IN_CHAIR'
-            ? 'IN_CHAIR'
-            : rawStatus === 'COMPLETED'
-            ? 'COMPLETED'
-            : rawStatus === 'CANCELED'
-            ? 'CANCELED'
-            : 'CONFIRMED';
+        if (!['CONFIRMED', 'IN_CHAIR', 'COMPLETED', 'CANCELED', 'NO_SHOW'].includes(rawStatus)) {
+          return res.status(400).json({ error: 'Invalid appointment status.' });
+        }
+        const nextStatus = rawStatus as 'CONFIRMED' | 'IN_CHAIR' | 'COMPLETED' | 'CANCELED' | 'NO_SHOW';
         const actor = derivePgActorFromAuthUser(req.authUser!, { targetSalonId: salonId });
         const outcome = await updateAppointmentStatus(
           salonId,
