@@ -3748,7 +3748,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
     const nextChairs = { ...barberChairs };
     delete nextChairs[name];
     if (await persistBarberRoster(updated, nextChairs)) {
-      setMaintToast(`✓ ${name} was removed from the active roster. Past bookings remain محفوظ.`);
+      setMaintToast(`✓ ${name} was removed from the active roster. Past bookings are preserved.`);
       setTimeout(() => setMaintToast(null), 4000);
     }
   };
@@ -7587,6 +7587,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleSaveEditBarber(bIdx)}
+                                disabled={isSavingBarbers}
                                 className="flex-1 min-h-[48px] rounded-xl bg-[#06B6D4] text-[#0D1117] text-xs font-mono font-bold hover:bg-[#22D3EE] transition"
                               >
                                 {ui.saveChangesBtn}
@@ -7634,6 +7635,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleDeleteBarberDashboard(barber)}
+                                disabled={isSavingBarbers}
                                 className="min-h-[48px] min-w-[48px] grid place-items-center rounded-xl border border-[#30363D] bg-[#161B22] hover:border-[#F85149] text-[#8B949E] hover:text-[#F85149] transition"
                                 title="Remove Barber"
                               >
@@ -7669,6 +7671,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                   />
                   <button
                     type="submit"
+                    disabled={isSavingBarbers}
                     className="min-h-[48px] rounded-xl bg-[#D29922] hover:bg-[#e0b252] text-[#0D1117] px-4 py-2 text-xs font-mono font-bold uppercase transition flex items-center justify-center gap-1.5 shrink-0"
                   >
                     <Plus className="size-4" />
