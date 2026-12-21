@@ -2974,7 +2974,7 @@ function mapPgBookingToConciergeAppointment(
     idempotencyKey: rec.idempotencyKey,
     proofHash: rec.proofHash,
     sourceType: (rec.source as ConciergeAppointment['sourceType']) || 'WEB_LINK',
-    status: rec.status === 'NO_SHOW' ? 'CANCELED' : rec.status,
+    status: rec.status,
     canceled: rec.status === 'CANCELED',
     scheduledForIso: rec.startsAtIso,
     completedAt: rec.completedAtIso,
@@ -3050,7 +3050,7 @@ function mapPgBookingToManagementPayload(rec: PgBookingRecord): BookingManagemen
     durationMins: rec.totalDurationMins || 35,
     totalPrice: rec.totalPrice,
     currencySymbol: rec.currencySymbol || settings.currencySymbol,
-    status: rec.status === 'NO_SHOW' ? 'CANCELED' : rec.status,
+    status: rec.status,
     address,
     googleMapsUrl,
     // Neutral review URL revealed STRICTLY when appointment is COMPLETED (no star-rating gating!)
@@ -3095,7 +3095,7 @@ async function buildOwnerStateFromPostgres(
 export async function updateAppointmentStatus(
   salonId: string,
   bookingId: string,
-  nextStatus: 'CONFIRMED' | 'IN_CHAIR' | 'COMPLETED' | 'CANCELED',
+  nextStatus: 'CONFIRMED' | 'IN_CHAIR' | 'COMPLETED' | 'CANCELED' | 'NO_SHOW',
   actor: PgActorContext
 ): Promise<
   | { ok: true; appointment: ConciergeAppointment; state: SalonConciergeStateResponse }
@@ -3136,11 +3136,18 @@ export async function updateAppointmentStatus(
   if (appt.status === 'CANCELED' && nextStatus !== 'CANCELED') {
     return { ok: false, statusCode: 409, error: 'Canceled appointments cannot be reopened.' };
   }
+  if (appt.status === 'NO_SHOW') {
+    return { ok: false, statusCode: 409, error: 'No-show appointments cannot transition.' };
+  }
   appt.status = nextStatus;
   if (nextStatus === 'CANCELED') {
     appt.canceled = true;
     store.chairLocks = store.chairLocks.filter((l) => !(l.salonId === salonId && l.id === bookingId));
     appendBookingAudit(salonId, bookingId, 'OWNER', 'CANCELED', 'Marked canceled by salon owner (quota unchanged).');
+  } else if (nextStatus === 'NO_SHOW') {
+    appt.canceled = false;
+    store.chairLocks = store.chairLocks.filter((l) => !(l.salonId === salonId && l.id === bookingId));
+    appendBookingAudit(salonId, bookingId, 'OWNER', 'NO_SHOW', 'Marked not visited by salon owner (booking history and quota retained; visit not recorded).');
   } else if (nextStatus === 'COMPLETED') {
     const nowIso = new Date().toISOString();
     appt.completedAt = nowIso;
