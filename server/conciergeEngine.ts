@@ -6326,7 +6326,9 @@ function evaluateAvailabilityFromSnapshot(input: {
       }
 
       for (const lv of store.stylistLeaves || []) {
-        if (lv.salonId !== input.salonId || lv.date !== cleanDate) continue;
+        const leaveStartDate = lv.startDate || lv.date;
+        const leaveEndDate = lv.endDate || lv.date;
+        if (lv.salonId !== input.salonId || cleanDate < leaveStartDate || cleanDate > leaveEndDate) continue;
         if (!doesBarberNameMatch(lv.stylistName, barberName)) continue;
         if (lv.fullDay !== false && !lv.startTime && !lv.endTime) {
           return {

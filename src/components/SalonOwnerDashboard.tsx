@@ -187,6 +187,15 @@ function formatTimeFromMinutes(totalMins: number): string {
   return `${String(h12).padStart(2, '0')}:${String(m).padStart(2, '0')} ${meridiem}`;
 }
 
+function localizedOwnerText(lang: string, en: string, ur: string, ar: string): string {
+  return lang === 'ur' ? ur : lang === 'ar' ? ar : en;
+}
+function displayChairLabel(label: string, lang: string, index: number): string {
+  const value = (label || ('Chair #' + (index + 1))).trim();
+  const match = value.match(/^chair\s*#?\s*(\d+)$/i);
+  if (!match) return value;
+  return lang === 'ur' ? 'کرسی ' + match[1] : lang === 'ar' ? 'الكرسي ' + match[1] : 'Chair #' + match[1];
+}
 const BARBER_SCRIPT_ALIASES: Record<string, string[]> = {
   hamza: ['hamza', 'حمزہ', 'حمزة'],
   aslam: ['aslam', 'اسلم', 'أسلم'],
@@ -1080,7 +1089,7 @@ export const OWNER_UI_I18N: Record<
     sending: 'Sending...',
     playVoice: 'Play Voice',
     stopVoice: 'Stop',
-    staffBarbers: 'Staff & Barbers',
+    staffBarbers: 'Staff & Stylists',
     staffStylists: 'Staff & Stylists',
     servicesRates: 'Services & Rates',
     salonHours: 'Salon Hours',
@@ -1106,14 +1115,14 @@ export const OWNER_UI_I18N: Record<
     lockedCategoryDescLadies:
       'Ladies Beauty Parlor mode is locked from onboarding with Bridal Tracker & Female-Only Cabin policy active.',
     staffDesc:
-      "Manage your barbers and their assigned floor chairs. Updates feed live into Today's Schedule, Walk-In seating, and WhatsApp booking slots.",
+      "Manage your stylists and their assigned chairs. Updates feed live into Today's Schedule, Walk-In seating, and booking availability.",
     saveChangesBtn: 'Save Changes ✓',
     cancelBtn: 'Cancel',
     barberNamePlaceholder: 'Barber name',
     chairPlaceholder: 'Chair assignment (e.g. Chair #1)',
     addStaffNamePlaceholder: 'Barber / Stylist Name (e.g. Master Kamran)',
-    barberPerfTitle: 'Barber Performance & Top Services Breakdown',
-    barberPerfKicker: 'CHAIR RETENTION · POPULAR SERVICES PER BARBER',
+    barberPerfTitle: 'Stylist Performance & Top Services',
+    barberPerfKicker: 'COMPLETED BOOKINGS · POPULAR SERVICES PER STYLIST',
     allChairsCombined: 'All Chairs Combined',
     clientRatingLabel: 'Client Rating',
     repeatRateLabel: 'Repeat Client Rate',
@@ -1254,7 +1263,7 @@ export const OWNER_UI_I18N: Record<
     sending: 'بھیجا جا رہا ہے...',
     playVoice: 'آواز چلائیں',
     stopVoice: 'روکیں',
-    staffBarbers: 'اسٹاف اور باربرز',
+    staffBarbers: 'اسٹاف اور اسٹائلسٹس',
     staffStylists: 'اسٹاف اور اسٹائلسٹ',
     servicesRates: 'سروسز اور ریٹس',
     salonHours: 'سیلون کے اوقات',
@@ -1280,14 +1289,14 @@ export const OWNER_UI_I18N: Record<
     lockedCategoryDescLadies:
       'لیڈیز بیوٹی پارلر موڈ برائیڈل ٹریکر اور صرف خواتین پرائیویٹ کیبن پالیسی کے ساتھ فعال ہے۔',
     staffDesc:
-      'اپنے باربرز اور ان کی مقررہ کرسیاں مینج کریں۔ تبدیلیاں لائیو شیڈول، واک ان اور واٹس ایپ بکنگز میں فوری اپڈیٹ ہوتی ہیں۔',
+      'اپنے اسٹائلسٹس اور ان کی مقررہ کرسیاں مینج کریں۔ تبدیلیاں لائیو شیڈول، واک اِن اور بکنگ کی دستیابی میں فوری اپڈیٹ ہوتی ہیں۔',
     saveChangesBtn: 'تبدیلیاں محفوظ کریں ✓',
     cancelBtn: 'منسوخ کریں',
     barberNamePlaceholder: 'باربر کا نام',
     chairPlaceholder: 'کرسی نمبر (مثلاً Chair #1)',
     addStaffNamePlaceholder: 'باربر / اسٹائلسٹ کا نام (مثلاً Master Kamran)',
-    barberPerfTitle: 'باربر کارکردگی اور ٹاپ سروسز کی تفصیل',
-    barberPerfKicker: 'کرسی ریٹینشن · فی باربر مقبول سروسز',
+    barberPerfTitle: 'اسٹائلسٹ کی کارکردگی اور مقبول سروسز',
+    barberPerfKicker: 'مکمل بکنگز · ہر اسٹائلسٹ کی مقبول سروسز',
     allChairsCombined: 'تمام کرسیاں مشترکہ',
     clientRatingLabel: 'کلائنٹ ریٹنگ',
     repeatRateLabel: 'دوبارہ آنے والے گاہک',
@@ -1428,7 +1437,7 @@ export const OWNER_UI_I18N: Record<
     sending: 'جاري الإرسال...',
     playVoice: 'تشغيل الصوت',
     stopVoice: 'إيقاف',
-    staffBarbers: 'الموظفون والحلاقون',
+    staffBarbers: 'الموظفون ومصففو الشعر',
     staffStylists: 'الموظفات والخبيرات',
     servicesRates: 'الخدمات والأسعار',
     salonHours: 'ساعات العمل',
@@ -1454,14 +1463,14 @@ export const OWNER_UI_I18N: Record<
     lockedCategoryDescLadies:
       'وضع صالون التجميل النسائي مقفل مع متابعة العرائس وسياسة الغرف الخاصة للسيدات.',
     staffDesc:
-      'إدارة الحلاقين والكراسي المخصصة لهم. تنعكس التحديثات مباشرة على جدول اليوم وقائمة الحضور وحجوزات واتساب.',
+      'إدارة مصففي الشعر والكراسي المخصصة لهم. تنعكس التحديثات مباشرة على جدول اليوم وقائمة الحضور وتوافر الحجوزات.',
     saveChangesBtn: 'حفظ التعديلات ✓',
     cancelBtn: 'إلغاء',
     barberNamePlaceholder: 'اسم الحلاق',
     chairPlaceholder: 'تخصيص الكرسي (مثال: Chair #1)',
     addStaffNamePlaceholder: 'اسم الحلاق / الخبيرة (مثال: Master Kamran)',
-    barberPerfTitle: 'أداء الحلاقين وتفاصيل الخدمات الأكثر طلباً',
-    barberPerfKicker: 'احتفاظ الكراسي · الخدمات الأكثر طلباً لكل حلاق',
+    barberPerfTitle: 'أداء مصففي الشعر والخدمات الأكثر طلباً',
+    barberPerfKicker: 'الحجوزات المكتملة · الخدمات الأكثر طلباً لكل مصفف شعر',
     allChairsCombined: 'جميع الكراسي معاً',
     clientRatingLabel: 'تقييم العملاء',
     repeatRateLabel: 'نسبة تكرار العملاء',
@@ -6348,7 +6357,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
             {/* Barber Chair Cards with 2-Tap Silent Quick Duration Pills (+30m / +1h) */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {barbersList.map((barber, idx) => {
-                const chairName = barberChairs[barber] || `Chair #${idx + 1}`;
+                const chairName = displayChairLabel(barberChairs[barber] || `Chair #${idx + 1}`, ownerLang, idx);
                 const activeLock = activeChairLocks.find(
                   (l) => l.barberName.toLowerCase() === barber.toLowerCase()
                 );
@@ -7465,7 +7474,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                   ? 'قائمة الموظفين · توزيع الكراسي'
                   : isLadies
                   ? 'STYLIST ROSTER & PRIVATE CABIN STATIONS'
-                  : 'BARBER ROSTER & CHAIR ASSIGNMENTS'
+                  : 'STYLIST ROSTER & CHAIR ASSIGNMENTS'
               }
             >
               <div className="space-y-4">
@@ -7476,7 +7485,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {barbersList.map((barber, bIdx) => {
                     const isEditing = editingBarberIndex === bIdx;
-                    const assignedChair = barberChairs[barber] || `Chair #${bIdx + 1}`;
+                    const assignedChair = displayChairLabel(barberChairs[barber] || `Chair #${bIdx + 1}`, ownerLang, bIdx);
                     return (
                       <div
                         key={bIdx}
@@ -7546,7 +7555,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                                   setEditingBarberChair(assignedChair);
                                 }}
                                 className="min-h-[48px] min-w-[48px] grid place-items-center rounded-xl border border-[#30363D] bg-[#161B22] hover:border-[#06B6D4] text-[#8B949E] hover:text-[#06B6D4] transition"
-                                title="Edit Barber & Chair"
+                                title={localizedOwnerText(ownerLang, 'Edit stylist & chair', 'اسٹائلسٹ اور کرسی میں ترمیم', 'تعديل مصفف الشعر والكرسي')}
                               >
                                 <Edit2 className="size-4" />
                               </button>
@@ -7555,7 +7564,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                                 onClick={() => handleDeleteBarberDashboard(barber)}
                                 disabled={isSavingBarbers}
                                 className="min-h-[48px] min-w-[48px] grid place-items-center rounded-xl border border-[#30363D] bg-[#161B22] hover:border-[#F85149] text-[#8B949E] hover:text-[#F85149] transition"
-                                title="Remove Barber"
+                                title={localizedOwnerText(ownerLang, 'Remove stylist', 'اسٹائلسٹ ہٹائیں', 'إزالة مصفف الشعر')}
                               >
                                 <Trash2 className="size-4" />
                               </button>
@@ -7584,7 +7593,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                     dir="ltr"
                     value={newBarberChairInput}
                     onChange={(e) => setNewBarberChairInput(e.target.value)}
-                    placeholder={`Chair #${barbersList.length + 1}`}
+                    placeholder={displayChairLabel(`Chair #${barbersList.length + 1}`, ownerLang, barbersList.length)}
                     className="min-h-[48px] rounded-xl border border-[#30363D] bg-[#161B22] px-3.5 py-2 text-sm text-left [unicode-bidi:isolate] font-mono text-[#D29922] placeholder:text-[#484F58] focus:outline-none focus:border-[#06B6D4]"
                   />
                   <button
@@ -7614,7 +7623,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
               </div>
             </PortalCard>
 
-            {/* Barber Performance & Top Services Breakdown */}
+            {/* Stylist Performance & Top Services Breakdown */}
             <PortalCard
               title={ui.barberPerfTitle}
               kicker={ui.barberPerfKicker}
@@ -7641,22 +7650,22 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                 </div>
 
                 <div className="flex flex-wrap gap-2 items-center">
-                  <label className="text-[11px] text-[#8B949E]">From <input type="date" value={performanceFrom} onChange={e=>setPerformanceFrom(e.target.value)} className="ml-1 rounded border border-[#30363D] bg-[#0D1117] p-2 text-[#F0F6FC]"/></label>
-                  <label className="text-[11px] text-[#8B949E]">To <input type="date" min={performanceFrom} value={performanceTo} onChange={e=>setPerformanceTo(e.target.value)} className="ml-1 rounded border border-[#30363D] bg-[#0D1117] p-2 text-[#F0F6FC]"/></label>
+                  <label className="text-[11px] text-[#8B949E]">{localizedOwnerText(ownerLang,'From','از','من')} <input type="date" value={performanceFrom} onChange={e=>setPerformanceFrom(e.target.value)} className="ml-1 rounded border border-[#30363D] bg-[#0D1117] p-2 text-[#F0F6FC]"/></label>
+                  <label className="text-[11px] text-[#8B949E]">{localizedOwnerText(ownerLang,'To','تک','إلى')} <input type="date" min={performanceFrom} value={performanceTo} onChange={e=>setPerformanceTo(e.target.value)} className="ml-1 rounded border border-[#30363D] bg-[#0D1117] p-2 text-[#F0F6FC]"/></label>
                 </div>
                 <div className="flex flex-wrap gap-2">{['ALL',...barbersList].map(name=><button key={name} type="button" onClick={()=>setSelectedBarberForServices(name)} className={`min-h-[40px] rounded-xl border px-3 text-xs font-bold ${selectedBarberForServices===name?'border-[#06B6D4] text-[#06B6D4]':'border-[#30363D] text-[#8B949E]'}`}>{name==='ALL'?ui.allChairsCombined:name}</button>)}</div>
                 {performanceNotice&&<p role="alert" className="text-xs text-[#F87171]">{performanceNotice}</p>}
-                {(()=>{const rows=stylistMetrics.filter(x=>selectedBarberForServices==='ALL'||x.stylistName===selectedBarberForServices);if(!rows.length)return <p className="rounded-xl border border-[#30363D] p-4 text-xs text-[#8B949E]">No completed booking data for this period.</p>;
+                {(()=>{const rows=stylistMetrics.filter(x=>selectedBarberForServices==='ALL'||x.stylistName===selectedBarberForServices);if(!rows.length)return <p className="rounded-xl border border-[#30363D] p-4 text-xs text-[#8B949E]">{localizedOwnerText(ownerLang,'No completed booking data for this period.','اس مدت کے لیے مکمل بکنگ کا ڈیٹا موجود نہیں۔','لا توجد حجوزات مكتملة خلال هذه الفترة.')}</p>;
                   return rows.map(row=><div key={row.stylistName} className="rounded-2xl border border-[#30363D] bg-[#0D1117] p-4 space-y-3">
                     <h3 className="text-sm font-bold text-[#F0F6FC]">{row.stylistName}</h3>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      <div className="rounded-lg bg-[#161B22] p-3"><span className="text-[10px] text-[#8B949E]">Completed bookings</span><p className="text-lg font-bold">{row.completedBookings}</p></div>
-                      <div className="rounded-lg bg-[#161B22] p-3"><span className="text-[10px] text-[#8B949E]">Completed booking value</span><p className="text-lg font-bold">{row.completedRevenue.toLocaleString()}</p></div>
-                      <div className="rounded-lg bg-[#161B22] p-3"><span className="text-[10px] text-[#8B949E]">Average rating</span><p className="text-lg font-bold">{row.averageRating===null?'No reviews':row.averageRating.toFixed(2)+'/5'}</p></div>
-                      <div className="rounded-lg bg-[#161B22] p-3"><span className="text-[10px] text-[#8B949E]">Repeat-customer rate</span><p className="text-lg font-bold">{row.repeatCustomerRate===null?'No data':row.repeatCustomerRate+'%'}</p></div>
+                      <div className="rounded-lg bg-[#161B22] p-3"><span className="text-[10px] text-[#8B949E]">{localizedOwnerText(ownerLang, 'Completed bookings', 'مکمل بکنگز', 'الحجوزات المكتملة')}</span><p className="text-lg font-bold">{row.completedBookings}</p></div>
+                      <div className="rounded-lg bg-[#161B22] p-3"><span className="text-[10px] text-[#8B949E]">{localizedOwnerText(ownerLang, 'Completed booking value', 'مکمل بکنگز کی مالیت', 'قيمة الحجوزات المكتملة')}</span><p className="text-lg font-bold">{row.completedRevenue.toLocaleString()}</p></div>
+                      <div className="rounded-lg bg-[#161B22] p-3"><span className="text-[10px] text-[#8B949E]">{localizedOwnerText(ownerLang, 'Average rating', 'اوسط ریٹنگ', 'متوسط التقييم')}</span><p className="text-lg font-bold">{row.averageRating===null?localizedOwnerText(ownerLang,'No reviews','کوئی جائزہ نہیں','لا توجد تقييمات'):row.averageRating.toFixed(2)+'/5'}</p></div>
+                      <div className="rounded-lg bg-[#161B22] p-3"><span className="text-[10px] text-[#8B949E]">{localizedOwnerText(ownerLang, 'Repeat-customer rate', 'دوبارہ آنے والے گاہکوں کی شرح', 'معدل العملاء المتكررين')}</span><p className="text-lg font-bold">{row.repeatCustomerRate===null?localizedOwnerText(ownerLang,'No data','کوئی ڈیٹا نہیں','لا توجد بيانات'):row.repeatCustomerRate+'%'}</p></div>
                     </div>
-                    <div><p className="mb-2 text-[11px] font-bold uppercase text-[#06B6D4]">Most requested services (share of completed services)</p>
-                      {row.topServices.length?row.topServices.map(svc=><div key={svc.name} className="flex items-center justify-between border-b border-[#30363D] py-2 text-xs"><span>{svc.name}</span><span className="font-mono text-[#06B6D4]">{svc.percentage}% ({svc.count})</span></div>):<p className="text-xs text-[#8B949E]">No service breakdown available.</p>}
+                    <div><p className="mb-2 text-[11px] font-bold uppercase text-[#06B6D4]">{localizedOwnerText(ownerLang,'Most requested services (share of completed services)','سب سے زیادہ طلب کی جانے والی سروسز (مکمل سروسز کا تناسب)','الخدمات الأكثر طلباً (نسبة الخدمات المكتملة)')}</p>
+                      {row.topServices.length?row.topServices.map(svc=><div key={svc.name} className="flex items-center justify-between border-b border-[#30363D] py-2 text-xs"><span>{svc.name}</span><span className="font-mono text-[#06B6D4]">{svc.percentage}% ({svc.count})</span></div>):<p className="text-xs text-[#8B949E]">{localizedOwnerText(ownerLang,'No service breakdown available.','سروسز کی تفصیل دستیاب نہیں۔','تفاصيل الخدمات غير متاحة.')}</p>}
                     </div></div>);
                 })()}
               </div>
@@ -7757,7 +7766,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                       >
                         <div className="min-w-0">
                           <p className="font-bold text-[#F0F6FC] truncate">
-                            {lv.stylistName} · <span className="font-mono text-[#D29922]">{lv.date}</span>
+                            {lv.stylistName} · <span className="font-mono text-[#D29922]">{(lv.startDate || lv.date) === (lv.endDate || lv.date) ? (lv.startDate || lv.date) : (lv.startDate || lv.date) + ' – ' + (lv.endDate || lv.date)}</span>
                           </p>
                           <p className="text-[11px] font-mono text-[#8B949E]">
                             {lv.fullDay ? 'Full Day Off' : `${lv.startTime} – ${lv.endTime}`}
