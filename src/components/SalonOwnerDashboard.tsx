@@ -117,7 +117,7 @@ interface BookingRecord {
   chairLabel?: string;
   reminderReplyLang?: 'en' | 'ur' | 'ar';
   reminderReplyText?: string;
-  status: 'CONFIRMED' | 'IN_CHAIR' | 'COMPLETED' | 'CANCELED';
+  status: 'CONFIRMED' | 'IN_CHAIR' | 'COMPLETED' | 'CANCELED' | 'NO_SHOW';
 }
 
 interface OvernightQueueItem {
@@ -4177,7 +4177,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
           auditLog?: Array<{
             id: string;
             actorType: 'CUSTOMER' | 'OWNER' | 'SYSTEM';
-            action: 'CREATED' | 'RESCHEDULED' | 'CANCELED' | 'IN_CHAIR' | 'COMPLETED';
+            action: 'CREATED' | 'RESCHEDULED' | 'CANCELED' | 'IN_CHAIR' | 'COMPLETED' | 'NO_SHOW';
             note: string;
             createdAt: string;
           }>;
@@ -4243,8 +4243,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
               : booking.source === 'TIKTOK_AD'
               ? 'TIKTOK_AD'
               : 'OWNER_WALKIN';
-          const status: BookingRecord['status'] =
-            booking.status === 'NO_SHOW' ? 'CANCELED' : booking.status;
+          const status: BookingRecord['status'] = booking.status;
           return {
             id: booking.bookingRef || booking.id,
             clientName: booking.clientName,
@@ -4618,7 +4617,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
 
   const handleUpdateStatus = (
     id: string,
-    status: 'CONFIRMED' | 'IN_CHAIR' | 'COMPLETED' | 'CANCELED',
+    status: 'CONFIRMED' | 'IN_CHAIR' | 'COMPLETED' | 'CANCELED' | 'NO_SHOW',
     isAutoCompleted = false
   ) => {
     const targetBooking = bookings.find((b) => b.id === id);
@@ -4640,6 +4639,9 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
             } else if (status === 'IN_CHAIR') {
               setMaintToast(`💈 ${b.clientName} is now In-Chair with ${b.barberName}.`);
               setTimeout(() => setMaintToast(null), 4000);
+            } else if (status === 'NO_SHOW') {
+              setMaintToast(`✓ ${b.clientName} marked Not Visited. Booking history and quota retained.`);
+              setTimeout(() => setMaintToast(null), 4500);
             }
             return { ...b, status };
           }
@@ -6673,7 +6675,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                           </button>
                         )}
 
-                        {booking.status !== 'COMPLETED' ? (
+                        {booking.status !== 'COMPLETED' && booking.status !== 'NO_SHOW' ? (
                           <div className="flex flex-wrap items-center gap-1.5">
                             {booking.status === 'CONFIRMED' && (
                               <button
@@ -6694,6 +6696,18 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                             </button>
                             <button
                               type="button"
+                              onClick={() => {
+                                if (window.confirm(`Mark ${booking.clientName}'s appointment as Not Visited?`)) {
+                                  handleUpdateStatus(booking.id, 'NO_SHOW');
+                                }
+                              }}
+                              className="min-h-[48px] rounded-xl border border-[#6E7681] bg-[#21262D] hover:bg-[#30363D] px-3 py-2 text-xs font-mono font-bold text-[#C9D1D9] transition"
+                              title="Customer did not arrive"
+                            >
+                              Not Visited
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => handleUpdateStatus(booking.id, 'CANCELED')}
                               className="min-h-[48px] rounded-xl border border-[#da3633] bg-[#4C1C1D] hover:bg-[#5e2223] px-3 py-2 text-xs font-mono font-bold text-[#F85149] inline-flex items-center gap-1 transition"
                               title="Cancel booking"
@@ -6703,6 +6717,10 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                               <span>Cancel</span>
                             </button>
                           </div>
+                        ) : booking.status === 'NO_SHOW' ? (
+                          <span className="min-h-[48px] inline-flex items-center gap-1.5 rounded-xl border border-[#8E3030] bg-[#3B1D1D]/50 px-3 py-2 text-[11px] font-mono font-bold text-[#F85149]">
+                            NOT VISITED
+                          </span>
                         ) : (
                           <span className="min-h-[48px] inline-flex items-center gap-1.5 rounded-xl border border-[#116329] bg-[#0D3822]/50 px-3 py-2 text-[11px] font-mono font-bold text-[#3FB950]">
                             <CheckCircle2 className="size-3.5" />
