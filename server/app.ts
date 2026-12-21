@@ -2774,9 +2774,31 @@ export function createApiApp(port = 3000): express.Express {
       try {
         const { salonId } = req.params;
         const barbers = Array.isArray(req.body?.barbers) ? req.body.barbers : [];
-        const state = syncSalonBarbers(salonId, barbers);
+        const cleanedBarbers = barbers
+          .map((name: unknown) => (typeof name === 'string' ? sanitizePlainText(name, 60) : ''))
+          .filter(Boolean);
+        if (cleanedBarbers.length === 0) {
+          return res.status(400).json({ error: 'At least one active stylist is required.' });
+        }
+        const normalizedNames = cleanedBarbers.map((name: string) => name.toLocaleLowerCase());
+        if (new Set(normalizedNames).size !== normalizedNames.length) {
+          return res.status(400).json({ error: 'Stylist names must be unique.' });
+        }
         const actor = derivePgActorFromAuthUser(req.authUser!, { targetSalonId: salonId });
-        await syncSalonStylistsInPostgres(salonId, state.barbers, actor);
+        await syncSalonStylistsInPostgres(salonId, cleanedBarbers, actor, {
+          chairAssignments:
+            req.body?.chairAssignments && typeof req.body.chairAssignments === 'object'
+              ? req.body.chairAssignments
+              : {},
+          rename:
+            req.body?.rename &&
+            typeof req.body.rename.from === 'string' &&
+            typeof req.body.rename.to === 'string'
+              ? { from: req.body.rename.from, to: req.body.rename.to }
+              : undefined,
+        });
+        // Update the non-authoritative in-memory mirror only after PostgreSQL commits.
+        const state = syncSalonBarbers(salonId, cleanedBarbers);
         return res.json(state);
       } catch (err) {
         if (err instanceof PgContextError) {
