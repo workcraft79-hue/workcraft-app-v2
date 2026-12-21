@@ -1848,7 +1848,7 @@ function isBarberBusyAtWindow(
         return {
           busy: true,
           busyUntilMinutes: 1440,
-          reason: lv.reason || 'Stylist on Leave',
+          reason: lv.reason ? `Stylist on Leave: ${lv.reason}` : 'Stylist on Leave',
         };
       }
       const lvStart = lv.startTime ? parseTimeSlotToMinutes(lv.startTime) : 0;
@@ -1857,7 +1857,7 @@ function isBarberBusyAtWindow(
         return {
           busy: true,
           busyUntilMinutes: lvEnd,
-          reason: lv.reason || `On Leave (${lv.startTime}–${lv.endTime})`,
+          reason: lv.reason ? `Stylist on Leave: ${lv.reason}` : `On Leave (${lv.startTime}–${lv.endTime})`,
         };
       }
     }
@@ -6320,7 +6320,7 @@ function evaluateAvailabilityFromSnapshot(input: {
           return {
             name: barberName,
             available: false,
-            reason: lv.reason || 'Stylist on Leave',
+            reason: lv.reason ? `Stylist on Leave: ${lv.reason}` : 'Stylist on Leave',
           };
         }
       }
@@ -6334,7 +6334,7 @@ function evaluateAvailabilityFromSnapshot(input: {
           return {
             name: barberName,
             available: false,
-            reason: lv.reason || 'Stylist on Leave',
+            reason: lv.reason ? `Stylist on Leave: ${lv.reason}` : 'Stylist on Leave',
           };
         }
         const lvStart = lv.startTime ? parseTimeSlotToMinutes(lv.startTime) : 0;
@@ -6343,7 +6343,7 @@ function evaluateAvailabilityFromSnapshot(input: {
           return {
             name: barberName,
             available: false,
-            reason: lv.reason || `On Leave (${lv.startTime}–${lv.endTime})`,
+            reason: lv.reason ? `Stylist on Leave: ${lv.reason}` : `On Leave (${lv.startTime}–${lv.endTime})`,
           };
         }
       }
