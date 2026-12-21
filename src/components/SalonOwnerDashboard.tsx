@@ -462,7 +462,7 @@ const REGION_CONFIGS: Record<
         name: 'Starter Setup',
         setupFee: 17500,
         monthlyMaint: 1750,
-        bookingsLimit: '750 bookings/mo',
+        bookingsLimit: '500 bookings/mo',
         badge: 'Entry',
         features: [
           '24/7 WhatsApp Auto-Reply Concierge (Urdu / Roman Urdu / English)',
@@ -475,7 +475,7 @@ const REGION_CONFIGS: Record<
         name: 'Growth Automation',
         setupFee: 25000,
         monthlyMaint: 2500,
-        bookingsLimit: '1,500 bookings/mo',
+        bookingsLimit: '1,000 bookings/mo',
         badge: 'Popular',
         features: [
           'Everything in Starter Setup',
@@ -488,7 +488,7 @@ const REGION_CONFIGS: Record<
         name: 'VIP Executive',
         setupFee: 35000,
         monthlyMaint: 3500,
-        bookingsLimit: '3,000 bookings/mo',
+        bookingsLimit: '2,000 bookings/mo',
         badge: 'Best Value',
         features: [
           'Everything in Growth Automation',
@@ -501,11 +501,11 @@ const REGION_CONFIGS: Record<
         name: 'Custom Enterprise',
         setupFee: 50000,
         monthlyMaint: 5000,
-        bookingsLimit: '> 3,000 bookings/mo',
+        bookingsLimit: '> 2,000 bookings/mo',
         badge: 'Enterprise',
         features: [
           'Everything in VIP Executive',
-          'Unlimited Staff Chairs & High-Volume Single Salon Routing',
+          'Up to 30 active stylists with configurable booking volume',
           'Priority Support & Fast Video Approval',
         ],
       },
@@ -531,7 +531,7 @@ const REGION_CONFIGS: Record<
         name: 'Starter Setup',
         setupFee: 290,
         monthlyMaint: 55,
-        bookingsLimit: '750 bookings/mo',
+        bookingsLimit: '500 bookings/mo',
         badge: 'Entry',
         features: [
           '24/7 WhatsApp Auto-Reply Concierge (Arabic & English)',
@@ -544,7 +544,7 @@ const REGION_CONFIGS: Record<
         name: 'Growth Automation',
         setupFee: 475,
         monthlyMaint: 92,
-        bookingsLimit: '1,500 bookings/mo',
+        bookingsLimit: '1,000 bookings/mo',
         badge: 'Popular',
         features: [
           'Everything in Starter Setup',
@@ -557,7 +557,7 @@ const REGION_CONFIGS: Record<
         name: 'VIP Executive',
         setupFee: 620,
         monthlyMaint: 129,
-        bookingsLimit: '3,000 bookings/mo',
+        bookingsLimit: '2,000 bookings/mo',
         badge: 'Best Value',
         features: [
           'Everything in Growth Automation',
@@ -570,11 +570,11 @@ const REGION_CONFIGS: Record<
         name: 'Custom Enterprise',
         setupFee: 920,
         monthlyMaint: 184,
-        bookingsLimit: '> 3,000 bookings/mo',
+        bookingsLimit: '> 2,000 bookings/mo',
         badge: 'Enterprise',
         features: [
           'Everything in VIP Executive',
-          'Unlimited Staff Chairs & High-Volume Single Salon Routing',
+          'Up to 30 active stylists with configurable booking volume',
           'Priority Support & Fast Video Approval',
         ],
       },
@@ -599,7 +599,7 @@ const REGION_CONFIGS: Record<
         name: 'Starter Setup',
         setupFee: 295,
         monthlyMaint: 56,
-        bookingsLimit: '750 bookings/mo',
+        bookingsLimit: '500 bookings/mo',
         badge: 'Entry',
         features: [
           '24/7 WhatsApp Auto-Reply Concierge (Arabic & English)',
@@ -612,7 +612,7 @@ const REGION_CONFIGS: Record<
         name: 'Growth Automation',
         setupFee: 485,
         monthlyMaint: 94,
-        bookingsLimit: '1,500 bookings/mo',
+        bookingsLimit: '1,000 bookings/mo',
         badge: 'Popular',
         features: [
           'Everything in Starter Setup',
@@ -625,7 +625,7 @@ const REGION_CONFIGS: Record<
         name: 'VIP Executive',
         setupFee: 635,
         monthlyMaint: 131,
-        bookingsLimit: '3,000 bookings/mo',
+        bookingsLimit: '2,000 bookings/mo',
         badge: 'Best Value',
         features: [
           'Everything in Growth Automation',
@@ -638,11 +638,11 @@ const REGION_CONFIGS: Record<
         name: 'Custom Enterprise',
         setupFee: 940,
         monthlyMaint: 188,
-        bookingsLimit: '> 3,000 bookings/mo',
+        bookingsLimit: '> 2,000 bookings/mo',
         badge: 'Enterprise',
         features: [
           'Everything in VIP Executive',
-          'Unlimited Staff Chairs & High-Volume Single Salon Routing',
+          'Up to 30 active stylists with configurable booking volume',
           'Priority Support & Fast Video Approval',
         ],
       },
@@ -664,7 +664,7 @@ const REGION_CONFIGS: Record<
         name: 'Starter Setup',
         setupFee: 62,
         monthlyMaint: 12,
-        bookingsLimit: '750 bookings/mo',
+        bookingsLimit: '500 bookings/mo',
         badge: 'Entry',
         features: [
           '24/7 WhatsApp Auto-Reply Concierge (English)',
@@ -677,7 +677,7 @@ const REGION_CONFIGS: Record<
         name: 'Growth Automation',
         setupFee: 102,
         monthlyMaint: 20,
-        bookingsLimit: '1,500 bookings/mo',
+        bookingsLimit: '1,000 bookings/mo',
         badge: 'Popular',
         features: [
           'Everything in Starter Setup',
@@ -690,7 +690,7 @@ const REGION_CONFIGS: Record<
         name: 'VIP Executive',
         setupFee: 134,
         monthlyMaint: 28,
-        bookingsLimit: '3,000 bookings/mo',
+        bookingsLimit: '2,000 bookings/mo',
         badge: 'Best Value',
         features: [
           'Everything in Growth Automation',
@@ -703,11 +703,11 @@ const REGION_CONFIGS: Record<
         name: 'Custom Enterprise',
         setupFee: 198,
         monthlyMaint: 40,
-        bookingsLimit: '> 3,000 bookings/mo',
+        bookingsLimit: '> 2,000 bookings/mo',
         badge: 'Enterprise',
         features: [
           'Everything in VIP Executive',
-          'Unlimited Staff Chairs & High-Volume Single Salon Routing',
+          'Up to 30 active stylists with configurable booking volume',
           'Priority Support & Fast Video Approval',
         ],
       },
@@ -733,7 +733,7 @@ const REGION_CONFIGS: Record<
         name: 'Starter Setup',
         setupFee: 79,
         monthlyMaint: 15,
-        bookingsLimit: '750 bookings/mo',
+        bookingsLimit: '500 bookings/mo',
         badge: 'Entry',
         features: [
           '24/7 WhatsApp Auto-Reply Concierge (English, Arabic & Urdu)',
@@ -746,7 +746,7 @@ const REGION_CONFIGS: Record<
         name: 'Growth Automation',
         setupFee: 129,
         monthlyMaint: 25,
-        bookingsLimit: '1,500 bookings/mo',
+        bookingsLimit: '1,000 bookings/mo',
         badge: 'Popular',
         features: [
           'Everything in Starter Setup',
@@ -759,7 +759,7 @@ const REGION_CONFIGS: Record<
         name: 'VIP Executive',
         setupFee: 169,
         monthlyMaint: 35,
-        bookingsLimit: '3,000 bookings/mo',
+        bookingsLimit: '2,000 bookings/mo',
         badge: 'Best Value',
         features: [
           'Everything in Growth Automation',
@@ -772,11 +772,11 @@ const REGION_CONFIGS: Record<
         name: 'Custom Enterprise',
         setupFee: 250,
         monthlyMaint: 50,
-        bookingsLimit: '> 3,000 bookings/mo',
+        bookingsLimit: '> 2,000 bookings/mo',
         badge: 'Enterprise',
         features: [
           'Everything in VIP Executive',
-          'Unlimited Staff Chairs & High-Volume Single Salon Routing',
+          'Up to 30 active stylists with configurable booking volume',
           'Priority Support & Fast Video Approval',
         ],
       },
@@ -3630,6 +3630,11 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
 
   // Save the complete staff roster first; only update the UI after the API confirms
   // that PostgreSQL and the in-memory mirror have both accepted the change.
+  const activeStylistLimit =
+    currentSalon.planId === 'STARTER' ? 2 :
+    currentSalon.planId === 'GROWTH' ? 4 :
+    currentSalon.planId === 'VIP' ? 7 : 30;
+  const [showStaffLimitDialog, setShowStaffLimitDialog] = useState(false);
   const [isSavingBarbers, setIsSavingBarbers] = useState(false);
   const [newBarberDashboardInput, setNewBarberDashboardInput] = useState('');
   const [newBarberChairInput, setNewBarberChairInput] = useState('');
@@ -3695,6 +3700,10 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
     e.preventDefault();
     const name = newBarberDashboardInput.trim();
     if (!name) return;
+    if (barbersList.length >= activeStylistLimit) {
+      setShowStaffLimitDialog(true);
+      return;
+    }
     if (barbersList.some((item) => item.toLocaleLowerCase() === name.toLocaleLowerCase())) {
       setMaintToast('A stylist with this name already exists.');
       setTimeout(() => setMaintToast(null), 4000);
@@ -7678,6 +7687,23 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                     <span>{isLadies ? ui.addStylistBtn : ui.addBarberBtn}</span>
                   </button>
                 </form>
+                {showStaffLimitDialog && (
+                  <div className="rounded-xl border border-[#D29922]/50 bg-[#D29922]/10 p-4 space-y-3" role="alertdialog" aria-modal="true">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="text-sm font-bold text-[#F0F6FC]">Active stylist limit reached</p>
+                        <p className="text-xs text-[#C9D1D9] mt-1">
+                          Your {currentSalon.planId === 'STARTER' ? 'Starter' : currentSalon.planId === 'GROWTH' ? 'Growth' : currentSalon.planId === 'VIP' ? 'VIP' : 'Custom'} package allows up to {activeStylistLimit} active stylists. Remove or deactivate an active stylist to free a slot, or upgrade your package.
+                        </p>
+                      </div>
+                      <button type="button" onClick={() => setShowStaffLimitDialog(false)} className="text-[#8B949E] hover:text-[#F0F6FC]" aria-label="Close limit message">✕</button>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" onClick={() => setShowStaffLimitDialog(false)} className="rounded-lg border border-[#30363D] px-3 py-2 text-xs text-[#F0F6FC]">Close</button>
+                      <button type="button" onClick={() => { setShowStaffLimitDialog(false); setShowPackageForm(true); }} className="rounded-lg bg-[#D29922] px-3 py-2 text-xs font-bold text-[#0D1117]">View upgrade options</button>
+                    </div>
+                  </div>
+                )}
               </div>
             </PortalCard>
 
