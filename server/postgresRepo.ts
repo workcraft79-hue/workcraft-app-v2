@@ -1330,7 +1330,7 @@ export interface PgBookingAuditRow {
   salonId: string;
   bookingId: string;
   actorType: 'CUSTOMER' | 'OWNER' | 'SYSTEM';
-  action: 'CREATED' | 'RESCHEDULED' | 'CANCELED' | 'IN_CHAIR' | 'COMPLETED';
+  action: 'CREATED' | 'RESCHEDULED' | 'CANCELED' | 'IN_CHAIR' | 'COMPLETED' | 'NO_SHOW';
   note: string;
   createdAt: string;
 }
@@ -2348,7 +2348,7 @@ export async function updateBookingStatusInPostgres(
   params: {
     salonId: string;
     bookingId: string;
-    nextStatus: 'CONFIRMED' | 'IN_CHAIR' | 'COMPLETED' | 'CANCELED';
+    nextStatus: 'CONFIRMED' | 'IN_CHAIR' | 'COMPLETED' | 'CANCELED' | 'NO_SHOW';
   },
   actor: PgActorContext
 ): Promise<
@@ -2432,7 +2432,9 @@ export async function updateBookingStatusInPostgres(
       }
 
       const auditAction: PgBookingAuditRow['action'] =
-        params.nextStatus === 'CANCELED'
+        params.nextStatus === 'NO_SHOW'
+          ? 'NO_SHOW'
+          : params.nextStatus === 'CANCELED'
           ? 'CANCELED'
           : params.nextStatus === 'COMPLETED'
           ? 'COMPLETED'
@@ -2790,7 +2792,7 @@ export async function listSalonBookingsFromPostgres(
       salon_id: string;
       booking_id: string;
       actor_type: 'CUSTOMER' | 'OWNER' | 'SYSTEM';
-      action: 'CREATED' | 'RESCHEDULED' | 'CANCELED' | 'IN_CHAIR' | 'COMPLETED';
+      action: 'CREATED' | 'RESCHEDULED' | 'CANCELED' | 'IN_CHAIR' | 'COMPLETED' | 'NO_SHOW';
       new_state: Record<string, unknown> | null;
       created_at: string | Date;
     }>(
