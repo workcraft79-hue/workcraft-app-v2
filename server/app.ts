@@ -2785,7 +2785,13 @@ export function createApiApp(port = 3000): express.Express {
           return res.status(400).json({ error: 'Stylist names must be unique.' });
         }
         const actor = derivePgActorFromAuthUser(req.authUser!, { targetSalonId: salonId });
+        const salonTier = getSalonConciergeState(salonId).settings.packageTier;
+        const activeStylistLimit =
+          salonTier === 'STARTER' ? 2 :
+          salonTier === 'PRO' ? 4 :
+          salonTier === 'PRO++' ? 7 : 30;
         await syncSalonStylistsInPostgres(salonId, cleanedBarbers, actor, {
+          activeStylistLimit,
           chairAssignments:
             req.body?.chairAssignments && typeof req.body.chairAssignments === 'object'
               ? req.body.chairAssignments

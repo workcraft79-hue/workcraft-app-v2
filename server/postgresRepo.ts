@@ -941,6 +941,7 @@ export async function syncSalonStylistsInPostgres(
   barbers: string[],
   actor: PgActorContext,
   options: {
+    activeStylistLimit?: number;
     chairAssignments?: Record<string, string>;
     rename?: { from: string; to: string };
   } = {}
@@ -966,18 +967,16 @@ export async function syncSalonStylistsInPostgres(
     // Enforce active-stylist caps against the same authoritative PostgreSQL
     // transaction used to save the roster. Downgrades may remove staff while
     // over the new limit, but cannot add further active stylists.
-    const salonPlan = await client.query<{ plan_tier: string; monthly_booking_limit: number | string }>(
-      `SELECT plan_tier, monthly_booking_limit FROM salons WHERE id = $1 FOR UPDATE`,
+    const salonPlan = await client.query<{ plan_tier: string }>(
+      `SELECT plan_tier FROM salons WHERE id = $1 FOR UPDATE`,
       [salonId]
     );
-    if (salonPlan.rows.length === 0) {
-      throw new Error('Salon package could not be verified. Please refresh and try again.');
-    }
-    const planTier = String(salonPlan.rows[0].plan_tier || 'PRO++').toUpperCase();
-    const activeCap =
-      planTier === 'STARTER' ? 2 :
-      planTier === 'PRO' ? 4 :
-      planTier === 'PRO++' ? 7 : 30;
+    // The API passes the authenticated salon's tier as a safe fallback for
+    // staging seed/import paths where the salons row is not yet materialized.
+    const planTier = String(salonPlan.rows[0]?.plan_tier || '').toUpperCase();
+    const activeCap = planTier
+      ? planTier === 'STARTER' ? 2 : planTier === 'PRO' ? 4 : planTier === 'PRO++' ? 7 : 30
+      : Math.max(1, Math.min(30, Number(options.activeStylistLimit || 7)));
     const activeCountResult = await client.query<{ count: string }>(
       `SELECT COUNT(*)::text AS count FROM stylists WHERE salon_id = $1 AND active = TRUE`,
       [salonId]
