@@ -276,10 +276,23 @@ test(
         [tokenHash, bookingId, salonId]
       );
 
-      // Exercise PUBLIC_FLOW under the same least-privilege role used by the app.
-      // The staging test connection may authenticate as the database owner; without
-      // SET ROLE, PostgreSQL bypasses RLS and the denial assertions are meaningless.
-      await client.query('SET LOCAL ROLE staging_app_role');
+      // The integration connection must itself be a least-privilege login.
+      // Do not SET ROLE: the configured staging URL must authenticate directly
+      // as a role with RLS enabled and BYPASSRLS disabled.
+      const connectionRole = await client.query<{
+        role_name: string;
+        bypass_rls: boolean;
+      }>(
+        `SELECT current_user AS role_name, rolbypassrls AS bypass_rls
+         FROM pg_catalog.pg_roles
+         WHERE rolname = current_user`
+      );
+      assert.equal(connectionRole.rows.length, 1, 'Expected to identify the staging integration database role');
+      assert.equal(
+        connectionRole.rows[0].bypass_rls,
+        false,
+        `Staging integration connection role ${connectionRole.rows[0].role_name} must not bypass RLS`
+      );
 
       // Switch transaction context to PUBLIC_FLOW scoped to this booking + token
       await setSignedActorContext(client, {
