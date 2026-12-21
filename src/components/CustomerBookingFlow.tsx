@@ -107,6 +107,8 @@ interface FlowCopy {
   retrySlotsBtn: string;
   noBarberAtSlot: string;
   availableLabel: string;
+  onLeaveLabel?: string;
+  unavailableLabel?: string;
   freeShort: string;
   checkingSlots: string;
   confirmedStamp: string;
@@ -1259,10 +1261,8 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
     return availability.slots.find((s) => s.timeSlot === selectedTimeSlot) || null;
   }, [availability, selectedTimeSlot]);
 
-  const availableBarbersAtSlot = useMemo(() => {
-    if (!currentSlotObj) return [];
-    return currentSlotObj.barbers.filter((b) => b.available);
-  }, [currentSlotObj]);
+  const allBarbersAtSlot = useMemo(() => currentSlotObj?.barbers || [], [currentSlotObj]);
+  const availableBarbersAtSlot = useMemo(() => allBarbersAtSlot.filter((b) => b.available), [allBarbersAtSlot]);
 
   const isDemoBusyBarberHiddenHere = useMemo(() => {
     if (!isDemo || !demoBusyBarber || !currentSlotObj) return false;
@@ -2794,37 +2794,41 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                       <Sparkles className="size-3.5 text-[#06B6D4]" />
                       <span>{copy.selectBarber}</span>
                     </h2>
-                    {availableBarbersAtSlot.length === 0 ? (
+                    {availableBarbersAtSlot.length === 0 && (
                       <div className="rounded-xl border border-[#da3633] bg-[#4C1C1D] p-3 text-xs text-[#FCA5A5]">
                         {copy.noBarberAtSlot}
                       </div>
-                    ) : (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {availableBarbersAtSlot.map((barber) => {
-                          const active = barber.name === selectedBarber;
-                          return (
-                            <button
-                              key={barber.name}
-                              type="button"
-                              onClick={() => {
-                                setErrorMsg(null);
-                                setSelectedBarber(barber.name);
-                              }}
-                              className={`min-h-[50px] rounded-xl border px-3 py-2 flex items-center justify-between gap-2 transition ${
-                                active
-                                  ? 'border-[#06B6D4] bg-[#06B6D4]/15 text-[#F0F6FC]'
-                                  : 'border-[#30363D] bg-[#1F242D] text-[#F0F6FC] hover:border-[#484F58]'
-                              }`}
-                            >
-                              <span className="text-xs font-semibold truncate">{barber.name}</span>
-                              <span className="text-[10px] font-mono font-bold text-[#3FB950] shrink-0">
-                                {copy.availableLabel}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
                     )}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {allBarbersAtSlot.map((barber) => {
+                        const active = barber.name === selectedBarber;
+                        const onLeave = !barber.available && /leave/i.test(barber.reason || '');
+                        const status = barber.available ? copy.availableLabel : onLeave
+                          ? (copy.onLeaveLabel || (activeLang === 'ur' ? 'چھٹی پر' : activeLang === 'ar' ? 'في إجازة' : 'On leave'))
+                          : (copy.unavailableLabel || (activeLang === 'ur' ? 'دستیاب نہیں' : activeLang === 'ar' ? 'غير متاح' : 'Unavailable'));
+                        return (
+                          <button
+                            key={barber.name}
+                            type="button"
+                            disabled={!barber.available}
+                            onClick={() => {
+                              setErrorMsg(null);
+                              setSelectedBarber(barber.name);
+                            }}
+                            className={`min-h-[50px] rounded-xl border px-3 py-2 flex items-center justify-between gap-2 transition ${
+                              !barber.available ? 'border-[#30363D] bg-[#161B22] text-[#8B949E] opacity-80 cursor-not-allowed' : active
+                                ? 'border-[#06B6D4] bg-[#06B6D4]/15 text-[#F0F6FC]'
+                                : 'border-[#30363D] bg-[#1F242D] text-[#F0F6FC] hover:border-[#484F58]'
+                            }`}
+                          >
+                            <span className="text-xs font-semibold truncate">{barber.name}</span>
+                            <span className={`text-[10px] font-mono font-bold shrink-0 ${barber.available?'text-[#3FB950]':onLeave?'text-[#D29922]':'text-[#8B949E]'}`}>
+                              {status}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
                     {isDemoBusyBarberHiddenHere && demoBusyBarber && (
                       <p className="text-[11px] font-mono text-[#D29922]">
                         {copy.demoHiddenBarberNote(demoBusyBarber, selectedTimeSlot)}
