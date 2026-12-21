@@ -3589,31 +3589,17 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
   const [customServiceDuration, setCustomServiceDuration] = useState('35');
   const [customServicePrice, setCustomServicePrice] = useState('1500');
 
-  // Query 8: Barbers & Stylists Management State + Chair Assignments (Synced with Onboarding & LocalStorage)
-  const [barbersList, setBarbersList] = useState<string[]>(() => {
-    if (onboardedData?.barbers && onboardedData.barbers.length > 0) {
-      return onboardedData.barbers;
-    }
-    try {
-      const saved = localStorage.getItem('wcl_salon_barbers');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch {}
-    return ['Master Aslam', 'Tariq Mehmood', 'Ali Raza', 'Bilal Tariq'];
-  });
+  // Staff roster is initialized from the salon's server-provided onboarding data.
+  // Browser storage is not authoritative for who can be booked publicly.
+  const [barbersList, setBarbersList] = useState<string[]>(() =>
+    Array.isArray(onboardedData?.barbers) ? onboardedData.barbers : []
+  );
   const [barberChairs, setBarberChairs] = useState<Record<string, string>>(() => {
     try {
-      const saved = localStorage.getItem('wcl_salon_barber_chairs');
+      const saved = localStorage.getItem(`wcl_salon_barber_chairs:${currentSalon.id}`);
       if (saved) return JSON.parse(saved) as Record<string, string>;
     } catch {}
-    return {
-      'Master Aslam': 'Chair #1 (VIP Front)',
-      'Tariq Mehmood': 'Chair #2',
-      'Ali Raza': 'Chair #3',
-      'Bilal Tariq': 'Chair #4',
-    };
+    return {};
   });
 
   useEffect(() => {
@@ -3637,88 +3623,134 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
       });
       setServices(mapped);
     }
-    if (onboardedData.barbers && onboardedData.barbers.length > 0) {
+    if (Array.isArray(onboardedData.barbers)) {
       setBarbersList(onboardedData.barbers);
     }
   }, [onboardedData]);
 
-  // Sync salon barber list to backend for automatic WhatsApp busy-rerouting
-  const syncBarbersToServer = (nextBarbers: string[]) => {
-    fetch(`/api/salons/${encodeURIComponent(currentSalon.id)}/barbers`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ barbers: nextBarbers }),
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((state) => {
-        if (state) setConciergeState(state);
-      })
-      .catch(() => {});
-  };
-
+  // Save the complete staff roster first; only update the UI after the API confirms
+  // that PostgreSQL and the in-memory mirror have both accepted the change.
+  const [isSavingBarbers, setIsSavingBarbers] = useState(false);
   const [newBarberDashboardInput, setNewBarberDashboardInput] = useState('');
   const [newBarberChairInput, setNewBarberChairInput] = useState('');
   const [editingBarberIndex, setEditingBarberIndex] = useState<number | null>(null);
   const [editingBarberName, setEditingBarberName] = useState('');
   const [editingBarberChair, setEditingBarberChair] = useState('');
 
-  const handleAddBarberDashboard = (e: React.FormEvent) => {
+  const persistBarberRoster = async (
+    nextBarbers: string[],
+    nextChairs: Record<string, string>,
+    rename?: { from: string; to: string }
+  ): Promise<boolean> => {
+    if (isSavingBarbers) return false;
+    setIsSavingBarbers(true);
+    try {
+      const response = await fetch(
+        `/api/salons/${encodeURIComponent(currentSalon.id)}/barbers`,
+        {
+          method: 'PUT',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            barbers: nextBarbers,
+            chairAssignments: nextChairs,
+            rename: rename || null,
+          }),
+        }
+      );
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const message =
+          payload && typeof payload.error === 'string'
+            ? payload.error
+            : 'The server could not save the stylist roster. No changes were applied.';
+        setMaintToast(`Unable to save staff changes: ${message}`);
+        setTimeout(() => setMaintToast(null), 6000);
+        return false;
+      }
+
+      const confirmedBarbers = Array.isArray(payload?.barbers)
+        ? payload.barbers.filter((name: unknown): name is string => typeof name === 'string')
+        : nextBarbers;
+      setBarbersList(confirmedBarbers);
+      setBarberChairs(nextChairs);
+      setConciergeState(payload as SalonConciergeStateResponse);
+      try {
+        localStorage.setItem(
+          `wcl_salon_barber_chairs:${currentSalon.id}`,
+          JSON.stringify(nextChairs)
+        );
+      } catch {}
+      return true;
+    } catch {
+      setMaintToast('Unable to reach the server. Your existing stylist roster has been kept unchanged.');
+      setTimeout(() => setMaintToast(null), 6000);
+      return false;
+    } finally {
+      setIsSavingBarbers(false);
+    }
+  };
+
+  const handleAddBarberDashboard = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newBarberDashboardInput.trim()) return;
     const name = newBarberDashboardInput.trim();
+    if (!name) return;
+    if (barbersList.some((item) => item.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+      setMaintToast('A stylist with this name already exists.');
+      setTimeout(() => setMaintToast(null), 4000);
+      return;
+    }
     const chairLabel = newBarberChairInput.trim() || `Chair #${barbersList.length + 1}`;
     const updated = [...barbersList, name];
     const nextChairs = { ...barberChairs, [name]: chairLabel };
-    setBarbersList(updated);
-    setBarberChairs(nextChairs);
-    setNewBarberDashboardInput('');
-    setNewBarberChairInput('');
-    try {
-      localStorage.setItem('wcl_salon_barbers', JSON.stringify(updated));
-      localStorage.setItem('wcl_salon_barber_chairs', JSON.stringify(nextChairs));
-    } catch {}
-    syncBarbersToServer(updated);
-    setMaintToast(`✓ ${name} assigned to ${chairLabel} & synced with queue.`);
-    setTimeout(() => setMaintToast(null), 4000);
+    if (await persistBarberRoster(updated, nextChairs)) {
+      setNewBarberDashboardInput('');
+      setNewBarberChairInput('');
+      setMaintToast(`✓ ${name} was saved to the salon roster.`);
+      setTimeout(() => setMaintToast(null), 4000);
+    }
   };
 
-  const handleSaveEditBarber = (index: number) => {
-    if (!editingBarberName.trim()) return;
+  const handleSaveEditBarber = async (index: number) => {
+    if (!editingBarberName.trim() || !barbersList[index]) return;
     const oldName = barbersList[index];
     const nextName = editingBarberName.trim();
+    if (
+      nextName.toLocaleLowerCase() !== oldName.toLocaleLowerCase() &&
+      barbersList.some((item) => item.toLocaleLowerCase() === nextName.toLocaleLowerCase())
+    ) {
+      setMaintToast('A stylist with this name already exists.');
+      setTimeout(() => setMaintToast(null), 4000);
+      return;
+    }
     const nextChair = editingBarberChair.trim() || barberChairs[oldName] || `Chair #${index + 1}`;
     const updated = [...barbersList];
     updated[index] = nextName;
     const nextChairs = { ...barberChairs };
     delete nextChairs[oldName];
     nextChairs[nextName] = nextChair;
-    setBarbersList(updated);
-    setBarberChairs(nextChairs);
-    setEditingBarberIndex(null);
-    setEditingBarberName('');
-    setEditingBarberChair('');
-    try {
-      localStorage.setItem('wcl_salon_barbers', JSON.stringify(updated));
-      localStorage.setItem('wcl_salon_barber_chairs', JSON.stringify(nextChairs));
-    } catch {}
-    syncBarbersToServer(updated);
-    setMaintToast(`✓ Updated ${nextName} (${nextChair}).`);
-    setTimeout(() => setMaintToast(null), 4000);
+    if (await persistBarberRoster(updated, nextChairs, { from: oldName, to: nextName })) {
+      setEditingBarberIndex(null);
+      setEditingBarberName('');
+      setEditingBarberChair('');
+      setMaintToast(`✓ Updated ${nextName} (${nextChair}).`);
+      setTimeout(() => setMaintToast(null), 4000);
+    }
   };
 
-  const handleDeleteBarberDashboard = (name: string) => {
-    const updated = barbersList.filter((b) => b !== name);
+  const handleDeleteBarberDashboard = async (name: string) => {
+    if (barbersList.length <= 1) {
+      setMaintToast('Keep at least one active stylist on the salon roster.');
+      setTimeout(() => setMaintToast(null), 4500);
+      return;
+    }
+    const updated = barbersList.filter((item) => item !== name);
     const nextChairs = { ...barberChairs };
     delete nextChairs[name];
-    setBarbersList(updated);
-    setBarberChairs(nextChairs);
-    try {
-      localStorage.setItem('wcl_salon_barbers', JSON.stringify(updated));
-      localStorage.setItem('wcl_salon_barber_chairs', JSON.stringify(nextChairs));
-    } catch {}
-    syncBarbersToServer(updated);
-    setMaintToast(`✓ Barber "${name}" removed from salon roster.`);
-    setTimeout(() => setMaintToast(null), 4000);
+    if (await persistBarberRoster(updated, nextChairs)) {
+      setMaintToast(`✓ ${name} was removed from the active roster. Past bookings remain محفوظ.`);
+      setTimeout(() => setMaintToast(null), 4000);
+    }
   };
 
   const handleUpdateServiceName = (id: string, name: string) => {
