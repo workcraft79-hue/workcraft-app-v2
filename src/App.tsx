@@ -22,6 +22,7 @@ import {
   LogOut,
    Award,
   History,
+  Bookmark,
   Zap,
   Moon,
   Volume2,
@@ -209,9 +210,11 @@ export default function App() {
 
   // Founder Command Center Workspace Navigation
    const [activeTab, setActiveTab] = useState<TabName>('Overview');
-   const [salonOwnerSection, setSalonOwnerSection] = useState<
-  'LIVE' | 'HISTORY' | 'UPCOMING' | 'PASSES' | 'VOICE' | 'MANAGE'
+
+const [salonOwnerSection, setSalonOwnerSection] = useState<
+  'LIVE' | 'CUSTOMERS' | 'HISTORY' | 'UPCOMING' | 'PASSES' | 'VOICE' | 'MANAGE'
 >('LIVE');
+
 
    const [clientLocationHref, setClientLocationHref] = useState<string>(() =>
     typeof window !== 'undefined' ? window.location.href : '/'
@@ -1190,8 +1193,19 @@ export default function App() {
                     Icon: Scissors,
                     badge: false,
                   },
-                  {
-                    id: 'HISTORY' as const,
+                    {
+                      id: 'CUSTOMERS' as const,
+                      label:
+                        salonOwnerUiLang === 'ur'
+                          ? 'Customer History'
+                          : salonOwnerUiLang === 'ar'
+                          ? 'سجل العملاء'
+                          : 'Customers',
+                      Icon: Bookmark,
+                      badge: false,
+                    },
+                    {
+                      id: 'HISTORY' as const,
                     label:
                       salonOwnerUiLang === 'ur'
                         ? 'اپائنٹمنٹ ہسٹری'

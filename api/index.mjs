@@ -2810,114 +2810,6 @@ async function recordReviewResponseInPostgres(params) {
   );
   return result ?? { ok: false, statusCode: 404, error: "Salon not found." };
 }
-async function getStylistPerformanceFromPostgres(salonId, actor, period, stylistId) {
-  assertOwnerOrFounderActor(actor, salonId, "getStylistPerformance");
-  if (!getPgPool()) return null;
-  if (!["MONTHLY", "YEARLY", "LIFETIME"].includes(period)) {
-    throw new PgContextError("INVALID_CONTEXT", "Invalid stylist performance period.");
-  }
-  const selectedStylistId = stylistId?.trim() || null;
-  return await withPgTransaction(actor, async (client) => {
-    const salonRes = await client.query(
-      `SELECT timezone_iana
-       FROM salons
-       WHERE id = $1
-       LIMIT 1`,
-      [salonId]
-    );
-    if (salonRes.rows.length === 0) return null;
-    const timezone = salonRes.rows[0].timezone_iana || "Asia/Karachi";
-    const completedCte = `
-      WITH period_context AS (
-        SELECT
-          $4::text AS timezone_name,
-          CASE
-            WHEN $2::text = 'MONTHLY'
-              THEN date_trunc('month', NOW() AT TIME ZONE $4::text)
-            WHEN $2::text = 'YEARLY'
-              THEN date_trunc('year', NOW() AT TIME ZONE $4::text)
-            ELSE NULL
-          END AS local_period_start
-      ),
-      completed AS (
-        SELECT
-          b.id,
-          b.client_id,
-          b.stylist_id,
-          b.total_price,
-          b.services_snapshot
-        FROM bookings b
-        CROSS JOIN period_context p
-        WHERE b.salon_id = $1
-          AND b.status = 'COMPLETED'
-          AND COALESCE(b.completed_at, b.starts_at) <= NOW()
-          AND (
-            $2::text = 'LIFETIME'
-            OR COALESCE(b.completed_at, b.starts_at)
-              >= (p.local_period_start AT TIME ZONE p.timezone_name)
-          )
-          AND (
-            $3::text IS NULL
-            OR b.stylist_id::text = $3::text
-          )
-      )
-    `;
-    const summaryRes = await client.query(
-      `${completedCte}
-       SELECT
-         COUNT(*)::text AS completed_count,
-         COALESCE(SUM(total_price), 0)::text AS revenue,
-         COUNT(DISTINCT client_id)::text AS unique_customers,
-         (
-           SELECT COUNT(*)::text
-           FROM (
-             SELECT client_id
-             FROM completed
-             WHERE client_id IS NOT NULL
-             GROUP BY client_id
-             HAVING COUNT(*) > 1
-           ) repeat_clients
-         ) AS repeat_customers
-       FROM completed`,
-      [salonId, period, selectedStylistId, timezone]
-    );
-    const servicesRes = await client.query(
-      `${completedCte}
-       SELECT
-         BTRIM(service_item.value ->> 'name') AS name,
-         COUNT(*)::text AS service_count
-       FROM completed b
-       CROSS JOIN LATERAL jsonb_array_elements(
-         CASE
-           WHEN jsonb_typeof(b.services_snapshot) = 'array'
-             THEN b.services_snapshot
-           ELSE '[]'::jsonb
-         END
-       ) AS service_item(value)
-       WHERE NULLIF(BTRIM(service_item.value ->> 'name'), '') IS NOT NULL
-       GROUP BY BTRIM(service_item.value ->> 'name')
-       ORDER BY COUNT(*) DESC, name ASC
-       LIMIT 3`,
-      [salonId, period, selectedStylistId, timezone]
-    );
-    const summary = summaryRes.rows[0];
-    const completedCount = Number(summary?.completed_count || 0);
-    const revenue = Number(summary?.revenue || 0);
-    const uniqueCustomers = Number(summary?.unique_customers || 0);
-    const repeatCustomers = Number(summary?.repeat_customers || 0);
-    return {
-      completedCount,
-      revenue,
-      uniqueCustomers,
-      repeatCustomers,
-      repeatRate: uniqueCustomers > 0 ? Math.round(repeatCustomers / uniqueCustomers * 100) : null,
-      topServices: servicesRes.rows.map((row) => ({
-        name: row.name,
-        count: Number(row.service_count)
-      }))
-    };
-  });
-}
 async function listReviewFeedbackFromPostgres(salonId, actor) {
   assertOwnerOrFounderActor(actor, salonId, "listReviewFeedback");
   if (!getPgPool()) return null;
@@ -2955,35 +2847,132 @@ async function listReviewFeedbackFromPostgres(salonId, actor) {
     };
   });
 }
-async function getAllStylistPerformanceFromPostgres(salonId, actor) {
+async function getAllStylistPerformanceFromPostgres(salonId, actor, period = "LIFETIME") {
   assertOwnerOrFounderActor(actor, salonId, "getStylistPerformance");
   if (!getPgPool()) return null;
+  if (!["MONTHLY", "YEARLY", "LIFETIME"].includes(period)) {
+    throw new PgContextError("INVALID_CONTEXT", "Invalid stylist performance period.");
+  }
   return withPgTransaction(actor, async (client) => {
-    const result = await client.query(
-      `WITH completed AS (
-      SELECT b.id,b.stylist_id,b.client_id,b.total_price,b.completed_at,b.services_snapshot FROM bookings b
-      WHERE b.salon_id=$1 AND b.status='COMPLETED'
-    ), totals AS (
-      SELECT stylist_id,COUNT(*) AS completed_bookings,COALESCE(SUM(total_price),0) AS completed_revenue,
-      COUNT(DISTINCT client_id) AS unique_customers,
-      COUNT(DISTINCT client_id) FILTER(WHERE client_id IN(SELECT client_id FROM completed x WHERE x.stylist_id=completed.stylist_id GROUP BY client_id HAVING COUNT(*)>1)) AS repeat_customers
-      FROM completed GROUP BY stylist_id
-    ), ratings AS (
-      SELECT b.stylist_id,AVG(r.rating)::numeric(4,2) AS avg_rating FROM reviews_log r JOIN bookings b ON b.id=r.booking_id
-      WHERE r.salon_id=$1 AND r.rated_at IS NOT NULL AND b.status='COMPLETED' GROUP BY b.stylist_id
-    ), svc AS (
-      SELECT c.stylist_id,COALESCE(NULLIF(BTRIM(x->>'name'),''),'Unnamed service') AS service_name,COUNT(*) AS n
-      FROM completed c CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(c.services_snapshot)='array' THEN c.services_snapshot ELSE '[]'::jsonb END) x
-      GROUP BY c.stylist_id,COALESCE(NULLIF(BTRIM(x->>'name'),''),'Unnamed service')
-    ), ranked AS (
-      SELECT *,ROW_NUMBER() OVER(PARTITION BY stylist_id ORDER BY n DESC,service_name) rn,SUM(n) OVER(PARTITION BY stylist_id) all_services FROM svc
-    )
-    SELECT st.name stylist_name,t.completed_bookings,t.completed_revenue,r.avg_rating,
-      CASE WHEN t.unique_customers>0 THEN ROUND(t.repeat_customers::numeric*100/t.unique_customers,1) END repeat_rate,
-      COALESCE((SELECT jsonb_agg(jsonb_build_object('name',q.service_name,'count',q.n,'percentage',ROUND(q.n::numeric*100/NULLIF(q.all_services,0),1)) ORDER BY q.rn)
-      FROM ranked q WHERE q.stylist_id=st.id AND q.rn<=2),'[]'::jsonb) top_services
-    FROM totals t JOIN stylists st ON st.id=t.stylist_id LEFT JOIN ratings r ON r.stylist_id=t.stylist_id ORDER BY st.name`,
+    const salonRes = await client.query(
+      `SELECT timezone_iana FROM salons WHERE id = $1 LIMIT 1`,
       [salonId]
+    );
+    if (salonRes.rows.length === 0) return null;
+    const timezone = salonRes.rows[0].timezone_iana || "Asia/Karachi";
+    const result = await client.query(
+      `WITH period_context AS (
+        SELECT
+          $2::text AS period,
+          $3::text AS timezone_name,
+          CASE
+            WHEN $2::text = 'MONTHLY'
+              THEN date_trunc('month', NOW() AT TIME ZONE $3::text)
+            WHEN $2::text = 'YEARLY'
+              THEN date_trunc('year', NOW() AT TIME ZONE $3::text)
+            ELSE NULL
+          END AS local_period_start
+      ), completed AS (
+        SELECT
+          b.id,
+          b.stylist_id,
+          b.client_id,
+          b.total_price,
+          b.completed_at,
+          b.starts_at,
+          b.services_snapshot
+        FROM bookings b
+        CROSS JOIN period_context p
+        WHERE b.salon_id = $1
+          AND b.status = 'COMPLETED'
+          AND COALESCE(b.completed_at, b.starts_at) <= NOW()
+          AND (
+            p.period = 'LIFETIME'
+            OR COALESCE(b.completed_at, b.starts_at)
+              >= (p.local_period_start AT TIME ZONE p.timezone_name)
+          )
+      ), totals AS (
+        SELECT
+          stylist_id,
+          COUNT(*) AS completed_bookings,
+          COALESCE(SUM(total_price), 0) AS completed_revenue,
+          COUNT(DISTINCT client_id) AS unique_customers,
+          COUNT(DISTINCT client_id) FILTER (
+            WHERE client_id IN (
+              SELECT client_id
+              FROM completed x
+              WHERE x.stylist_id = completed.stylist_id
+              GROUP BY client_id
+              HAVING COUNT(*) > 1
+            )
+          ) AS repeat_customers
+        FROM completed
+        GROUP BY stylist_id
+      ), ratings AS (
+        SELECT
+          b.stylist_id,
+          AVG(r.rating)::numeric(4,2) AS avg_rating
+        FROM reviews_log r
+        JOIN completed b ON b.id = r.booking_id
+        WHERE r.salon_id = $1
+          AND r.rated_at IS NOT NULL
+        GROUP BY b.stylist_id
+      ), svc AS (
+        SELECT
+          c.stylist_id,
+          COALESCE(
+            NULLIF(BTRIM(x->>'name'), ''),
+            'Unnamed service'
+          ) AS service_name,
+          COUNT(*) AS n
+        FROM completed c
+        CROSS JOIN LATERAL jsonb_array_elements(
+          CASE
+            WHEN jsonb_typeof(c.services_snapshot) = 'array'
+              THEN c.services_snapshot
+            ELSE '[]'::jsonb
+          END
+        ) x
+        GROUP BY
+          c.stylist_id,
+          COALESCE(NULLIF(BTRIM(x->>'name'), ''), 'Unnamed service')
+      ), ranked AS (
+        SELECT
+          *,
+          ROW_NUMBER() OVER (
+            PARTITION BY stylist_id
+            ORDER BY n DESC, service_name
+          ) rn,
+          SUM(n) OVER (PARTITION BY stylist_id) all_services
+        FROM svc
+      )
+      SELECT
+        st.name AS stylist_name,
+        t.completed_bookings,
+        t.completed_revenue,
+        r.avg_rating,
+        CASE
+          WHEN t.unique_customers > 0
+          THEN ROUND(t.repeat_customers::numeric * 100 / t.unique_customers, 1)
+        END AS repeat_rate,
+        COALESCE((
+          SELECT jsonb_agg(
+            jsonb_build_object(
+              'name', q.service_name,
+              'count', q.n,
+              'percentage', ROUND(q.n::numeric * 100 / NULLIF(q.all_services, 0), 1)
+            )
+            ORDER BY q.rn
+          )
+          FROM ranked q
+          WHERE q.stylist_id = st.id
+            AND q.rn <= 2
+        ), '[]'::jsonb) AS top_services
+      FROM totals t
+      JOIN stylists st ON st.id = t.stylist_id
+      LEFT JOIN ratings r ON r.stylist_id = t.stylist_id
+      ORDER BY st.name`,
+      [salonId, period, timezone]
     );
     return result.rows.map((r) => ({
       stylistName: r.stylist_name,
@@ -3137,6 +3126,112 @@ async function updateWalkInQueueStatusInPostgres(ctx, salonId, itemId, status) {
       return (res.rowCount ?? 0) > 0;
     }
   );
+}
+async function searchSalonClientsInPostgres(salonId, actor, { query, phone }) {
+  assertOwnerOrFounderActor(actor, salonId, "searchSalonClients");
+  const pool = getPgPool();
+  if (!pool) return null;
+  return await withPgTransaction(actor, async (client) => {
+    const salonRes = await client.query(
+      `SELECT timezone_iana FROM salons WHERE id = $1 LIMIT 1`,
+      [salonId]
+    );
+    if (salonRes.rows.length === 0) return null;
+    const timezoneIana = salonRes.rows[0].timezone_iana || "Asia/Karachi";
+    if (phone) {
+      const normalizedPhone = phone.replace(/\D/g, "");
+      if (!normalizedPhone) return { clients: [], timezoneIana };
+      const res = await client.query(
+        `SELECT c.id, c.name, COALESCE(NULLIF(c.phone_e164, ''), c.phone) AS phone
+         FROM clients c
+         WHERE c.salon_id = $1
+  AND regexp_replace(
+    COALESCE(NULLIF(c.phone_e164, ''), c.phone),
+    '[^0-9]',
+    '',
+    'g'
+  ) = $2
+         ORDER BY c.name ASC`,
+        [salonId, normalizedPhone]
+      );
+      const clients = await Promise.all(
+        res.rows.map(async (row) => {
+          const countRes = await client.query(
+            `SELECT COUNT(*)::text AS count FROM bookings b WHERE b.salon_id = $1 AND b.client_id = $2`,
+            [salonId, row.id]
+          );
+          return {
+            id: row.id,
+            name: row.name,
+            phone: row.phone,
+            totalAppointments: Number(countRes.rows[0].count) || 0
+          };
+        })
+      );
+      return { clients, timezoneIana };
+    }
+    if (query) {
+      const res = await client.query(
+        `SELECT c.id, c.name, COALESCE(NULLIF(c.phone_e164, ''), c.phone) AS phone
+         FROM clients c
+         WHERE c.salon_id = $1 AND LOWER(c.name) LIKE LOWER($2)
+         ORDER BY c.name ASC`,
+        [salonId, `%${query}%`]
+      );
+      const clients = await Promise.all(
+        res.rows.map(async (row) => {
+          const countRes = await client.query(
+            `SELECT COUNT(*)::text AS count FROM bookings b WHERE b.salon_id = $1 AND b.client_id = $2`,
+            [salonId, row.id]
+          );
+          return {
+            id: row.id,
+            name: row.name,
+            phone: row.phone,
+            totalAppointments: Number(countRes.rows[0].count) || 0
+          };
+        })
+      );
+      return { clients, timezoneIana };
+    }
+    return { clients: [], timezoneIana };
+  });
+}
+async function listClientBookingsInPostgres(salonId, actor, clientId) {
+  assertOwnerOrFounderActor(actor, salonId, "listClientBookings");
+  const pool = getPgPool();
+  if (!pool) return null;
+  return await withPgTransaction(actor, async (client) => {
+    const salonRes = await client.query(
+      `SELECT timezone_iana FROM salons WHERE id = $1 LIMIT 1`,
+      [salonId]
+    );
+    if (salonRes.rows.length === 0) return null;
+    const timezoneIana = salonRes.rows[0].timezone_iana || "Asia/Karachi";
+    const bkRes = await client.query(
+      `${JOINED_BOOKING_SELECT}
+       WHERE b.salon_id = $1 AND b.client_id = $2
+       ORDER BY b.starts_at DESC, b.id DESC`,
+      [salonId, clientId]
+    );
+    const bookingIds = bkRes.rows.map((r) => r.id);
+    const auditRes = await client.query(
+      `SELECT id, salon_id, booking_id, actor_type, action, new_state, created_at
+       FROM booking_audit_log
+       WHERE salon_id = $1 AND booking_id = ANY($2)
+       ORDER BY created_at DESC`,
+      [salonId, bookingIds]
+    );
+    return {
+      bookings: bkRes.rows.map(mapRawBookingRow),
+      auditLog: auditRes.rows.map((r) => ({
+        id: r.id,
+        action: r.action,
+        createdAt: toIsoString(r.created_at)
+      })),
+      timezoneIana
+    };
+  });
 }
 async function findStylistIdByNameInPostgres(ctx, salonId, stylistName) {
   const wanted = normalizeStylistName(stylistName);
@@ -9426,18 +9521,6 @@ function evaluateAvailabilityFromSnapshot(input) {
     (maxB, s) => Math.max(maxB, Number(s.bufferAfterMins || 0)),
     0
   );
-  const eligibleBarbersSet = (() => {
-    const sets = selectedServices.map(
-      (s) => Array.isArray(s.eligibleStylists) && s.eligibleStylists.length > 0 ? s.eligibleStylists : null
-    ).filter((x) => Boolean(x));
-    if (sets.length === 0) return null;
-    let common = new Set(sets[0].map((n) => n.toLowerCase()));
-    for (const arr of sets.slice(1)) {
-      const nextSet = new Set(arr.map((n) => n.toLowerCase()));
-      common = new Set([...common].filter((n) => nextSet.has(n)));
-    }
-    return common;
-  })();
   const selectedServiceDurationMins = selectedServices.reduce(
     (total, service) => total + clampInteger(service.durationMins, 10, 300, 40),
     0
@@ -9486,13 +9569,6 @@ function evaluateAvailabilityFromSnapshot(input) {
     }
     const timeSlot = formatMinutesToTimeSlot(start);
     const barberStatuses = barbers.map((barberName) => {
-      if (eligibleBarbersSet && !eligibleBarbersSet.has(barberName.toLowerCase())) {
-        return {
-          name: barberName,
-          available: false,
-          reason: "Not assigned to selected service"
-        };
-      }
       if (!snapshot) {
         const check = isBarberBusyAtWindow(
           input.salonId,
@@ -13455,18 +13531,6 @@ Service name: "${rawText}"`,
       }
     }
   );
-  app2.get("/api/salons/:salonId/stylist-performance", requireAuth, requireSalonTenantAccess(false), async (req, res) => {
-    try {
-      const salonId = req.params.salonId, actor = derivePgActorFromAuthUser(req.authUser, { targetSalonId: salonId });
-      const metrics = await getAllStylistPerformanceFromPostgres(salonId, actor);
-      if (!metrics) return res.status(503).json({ ok: false, error: "Performance database is unavailable." });
-      return res.json({ ok: true, scope: "LIFETIME", metrics });
-    } catch (err) {
-      if (err instanceof PgContextError) return res.status(403).json({ ok: false, error: err.message });
-      console.error("Failed to load stylist performance:", err);
-      return res.status(500).json({ ok: false, error: "Failed to load stylist performance." });
-    }
-  });
   app2.get(
     "/api/salons/:salonId/bookings",
     requireAuth,
@@ -13538,6 +13602,97 @@ Service name: "${rawText}"`,
         return res.status(500).json({
           ok: false,
           error: "Failed to load appointment history."
+        });
+      }
+    }
+  );
+  app2.get(
+    "/api/salons/:salonId/customers/search",
+    requireAuth,
+    requireSalonTenantAccess(false),
+    async (req, res) => {
+      try {
+        const { salonId } = req.params;
+        const actor = derivePgActorFromAuthUser(req.authUser, {
+          targetSalonId: salonId
+        });
+        const phone = typeof req.query.phone === "string" && req.query.phone.trim() ? req.query.phone.trim() : void 0;
+        const query = typeof req.query.query === "string" && req.query.query.trim() ? req.query.query.trim() : void 0;
+        if (!phone && !query) {
+          return res.status(400).json({
+            ok: false,
+            error: "Provide a phone number or a name to search."
+          });
+        }
+        const data = await searchSalonClientsInPostgres(salonId, actor, {
+          query,
+          phone
+        });
+        if (!data) {
+          return res.status(503).json({
+            ok: false,
+            error: "Customer search database is unavailable."
+          });
+        }
+        return res.json({
+          ok: true,
+          clients: data.clients,
+          timezoneIana: data.timezoneIana
+        });
+      } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ ok: false, error: err.message });
+        }
+        console.error("Failed to search salon customers:", err);
+        return res.status(500).json({
+          ok: false,
+          error: "Failed to search customers."
+        });
+      }
+    }
+  );
+  app2.get(
+    "/api/salons/:salonId/customers/history",
+    requireAuth,
+    requireSalonTenantAccess(false),
+    async (req, res) => {
+      try {
+        const { salonId } = req.params;
+        const actor = derivePgActorFromAuthUser(req.authUser, {
+          targetSalonId: salonId
+        });
+        const clientId = typeof req.query.clientId === "string" && req.query.clientId.trim() ? req.query.clientId.trim() : void 0;
+        if (!clientId) {
+          return res.status(400).json({
+            ok: false,
+            error: "clientId is required."
+          });
+        }
+        const data = await listClientBookingsInPostgres(
+          salonId,
+          actor,
+          clientId
+        );
+        if (!data) {
+          return res.status(503).json({
+            ok: false,
+            error: "Customer history database is unavailable."
+          });
+        }
+        return res.json({
+          ok: true,
+          bookings: data.bookings,
+          auditLog: data.auditLog,
+          timezoneIana: data.timezoneIana
+        });
+      } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ ok: false, error: err.message });
+        }
+        console.error("Failed to list customer booking history:", err);
+        return res.status(500).json({
+          ok: false,
+          error: "Failed to load customer history."
         });
       }
     }
@@ -14073,7 +14228,7 @@ Service name: "${rawText}"`,
     async (req, res) => {
       try {
         const { salonId } = req.params;
-        const periodValue = String(req.query.period || "MONTHLY").toUpperCase();
+        const periodValue = String(req.query.period || "LIFETIME").toUpperCase();
         if (!["MONTHLY", "YEARLY", "LIFETIME"].includes(periodValue)) {
           return res.status(400).json({
             ok: false,
@@ -14081,26 +14236,31 @@ Service name: "${rawText}"`,
           });
         }
         const period = periodValue;
-        const stylistId = typeof req.query.stylistId === "string" ? req.query.stylistId : null;
         const actor = derivePgActorFromAuthUser(req.authUser, {
           targetSalonId: salonId
         });
-        const data = await getStylistPerformanceFromPostgres(
+        const metrics = await getAllStylistPerformanceFromPostgres(
           salonId,
           actor,
-          period,
-          stylistId
+          period
         );
-        if (!data) {
+        if (!metrics) {
           return res.status(503).json({
             ok: false,
-            error: "Stylist performance database is unavailable or the salon was not found."
+            error: "Performance database is unavailable."
           });
         }
-        return res.json({ ok: true, ...data });
+        return res.json({
+          ok: true,
+          scope: period,
+          metrics
+        });
       } catch (err) {
         if (err instanceof PgContextError) {
-          return res.status(403).json({ ok: false, error: err.message });
+          return res.status(403).json({
+            ok: false,
+            error: err.message
+          });
         }
         console.error("Failed to load stylist performance:", err);
         return res.status(500).json({

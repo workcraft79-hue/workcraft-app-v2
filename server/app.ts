@@ -111,13 +111,14 @@ import {
   createPublicFlowSalonActor,
   derivePgActorFromAuthUser,
   getPendingReviewFromPostgres,
-  getStylistPerformanceFromPostgres,
   getAllStylistPerformanceFromPostgres,
   type PgStylistPerformancePeriod,
   isPostgresConfigured,
   listReviewFeedbackFromPostgres,
   listSalonBookingsFromPostgres,
   listSalonBookingHistoryFromPostgres,
+  listClientBookingsInPostgres,
+  searchSalonClientsInPostgres,
   recordReviewResponseInPostgres,
   syncSalonServicesInPostgres,
   type ReviewAction,
@@ -1617,16 +1618,6 @@ export function createApiApp(port = 3000): express.Express {
     }
   );
 
-
-  app.get('/api/salons/:salonId/stylist-performance',requireAuth,requireSalonTenantAccess(false),async(req:AuthenticatedRequest,res)=>{
-    try{
-      const salonId=req.params.salonId,actor=derivePgActorFromAuthUser(req.authUser!,{targetSalonId:salonId});
-     const metrics=await getAllStylistPerformanceFromPostgres(salonId,actor);
-      if(!metrics)return res.status(503).json({ok:false,error:'Performance database is unavailable.'});
-      return res.json({ok:true,scope:'LIFETIME',metrics});
-    }catch(err){if(err instanceof PgContextError)return res.status(403).json({ok:false,error:err.message});console.error('Failed to load stylist performance:',err);return res.status(500).json({ok:false,error:'Failed to load stylist performance.'});}
-  });
-
   // Owner/Founder booking queue. PostgreSQL is the source of truth: a database problem is
   // reported as an error, never as an empty queue.
   app.get(
@@ -1721,6 +1712,120 @@ export function createApiApp(port = 3000): express.Express {
         return res.status(500).json({
           ok: false,
           error: 'Failed to load appointment history.',
+        });
+      }
+    }
+  );
+
+  // Customer History: search customers by phone (primary) or name (secondary).
+  app.get(
+    '/api/salons/:salonId/customers/search',
+    requireAuth,
+    requireSalonTenantAccess(false),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const { salonId } = req.params;
+        const actor = derivePgActorFromAuthUser(req.authUser!, {
+          targetSalonId: salonId,
+        });
+
+        const phone =
+          typeof req.query.phone === 'string' && req.query.phone.trim()
+            ? req.query.phone.trim()
+            : undefined;
+        const query =
+          typeof req.query.query === 'string' && req.query.query.trim()
+            ? req.query.query.trim()
+            : undefined;
+
+        if (!phone && !query) {
+          return res.status(400).json({
+            ok: false,
+            error: 'Provide a phone number or a name to search.',
+          });
+        }
+
+        const data = await searchSalonClientsInPostgres(salonId, actor, {
+          query,
+          phone,
+        });
+
+        if (!data) {
+          return res.status(503).json({
+            ok: false,
+            error: 'Customer search database is unavailable.',
+          });
+        }
+
+        return res.json({
+          ok: true,
+          clients: data.clients,
+          timezoneIana: data.timezoneIana,
+        });
+      } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ ok: false, error: err.message });
+        }
+        console.error('Failed to search salon customers:', err);
+        return res.status(500).json({
+          ok: false,
+          error: 'Failed to search customers.',
+        });
+      }
+    }
+  );
+
+  // Customer History: complete chronological booking history for one customer.
+  app.get(
+    '/api/salons/:salonId/customers/history',
+    requireAuth,
+    requireSalonTenantAccess(false),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const { salonId } = req.params;
+        const actor = derivePgActorFromAuthUser(req.authUser!, {
+          targetSalonId: salonId,
+        });
+
+        const clientId =
+          typeof req.query.clientId === 'string' && req.query.clientId.trim()
+            ? req.query.clientId.trim()
+            : undefined;
+
+        if (!clientId) {
+          return res.status(400).json({
+            ok: false,
+            error: 'clientId is required.',
+          });
+        }
+
+        const data = await listClientBookingsInPostgres(
+          salonId,
+          actor,
+          clientId
+        );
+
+        if (!data) {
+          return res.status(503).json({
+            ok: false,
+            error: 'Customer history database is unavailable.',
+          });
+        }
+
+        return res.json({
+          ok: true,
+          bookings: data.bookings,
+          auditLog: data.auditLog,
+          timezoneIana: data.timezoneIana,
+        });
+      } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ ok: false, error: err.message });
+        }
+        console.error('Failed to list customer booking history:', err);
+        return res.status(500).json({
+          ok: false,
+          error: 'Failed to load customer history.',
         });
       }
     }
@@ -2334,60 +2439,64 @@ export function createApiApp(port = 3000): express.Express {
     }
   );
 
-    app.get(
-    '/api/salons/:salonId/stylist-performance',
-    requireAuth,
-    requireSalonTenantAccess(false),
-    async (req: AuthenticatedRequest, res) => {
-      try {
-        const { salonId } = req.params;
-        const periodValue = String(req.query.period || 'MONTHLY').toUpperCase();
 
-        if (!['MONTHLY', 'YEARLY', 'LIFETIME'].includes(periodValue)) {
-          return res.status(400).json({
-            ok: false,
-            error: 'Invalid performance period.',
-          });
-        }
+app.get(
+  '/api/salons/:salonId/stylist-performance',
+  requireAuth,
+  requireSalonTenantAccess(false),
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const { salonId } = req.params;
+      const periodValue = String(req.query.period || 'LIFETIME').toUpperCase();
 
-        const period = periodValue as PgStylistPerformancePeriod;
-        const stylistId =
-          typeof req.query.stylistId === 'string'
-            ? req.query.stylistId
-            : null;
-
-        const actor = derivePgActorFromAuthUser(req.authUser!, {
-          targetSalonId: salonId,
-        });
-
-        const data = await getStylistPerformanceFromPostgres(
-          salonId,
-          actor,
-          period,
-          stylistId
-        );
-
-        if (!data) {
-          return res.status(503).json({
-            ok: false,
-            error: 'Stylist performance database is unavailable or the salon was not found.',
-          });
-        }
-
-        return res.json({ ok: true, ...data });
-      } catch (err) {
-        if (err instanceof PgContextError) {
-          return res.status(403).json({ ok: false, error: err.message });
-        }
-
-        console.error('Failed to load stylist performance:', err);
-        return res.status(500).json({
+      if (!['MONTHLY', 'YEARLY', 'LIFETIME'].includes(periodValue)) {
+        return res.status(400).json({
           ok: false,
-          error: 'Failed to load stylist performance.',
+          error: 'Invalid performance period.',
         });
       }
+
+      const period = periodValue as PgStylistPerformancePeriod;
+
+      const actor = derivePgActorFromAuthUser(req.authUser!, {
+        targetSalonId: salonId,
+      });
+
+      const metrics = await getAllStylistPerformanceFromPostgres(
+        salonId,
+        actor,
+        period
+      );
+
+      if (!metrics) {
+        return res.status(503).json({
+          ok: false,
+          error: 'Performance database is unavailable.',
+        });
+      }
+
+      return res.json({
+        ok: true,
+        scope: period,
+        metrics,
+      });
+    } catch (err) {
+      if (err instanceof PgContextError) {
+        return res.status(403).json({
+          ok: false,
+          error: err.message,
+        });
+      }
+
+      console.error('Failed to load stylist performance:', err);
+
+      return res.status(500).json({
+        ok: false,
+        error: 'Failed to load stylist performance.',
+      });
     }
-  );
+  }
+);
 
   app.get('/api/public/bookings/:token', async (req, res) => {
     try {

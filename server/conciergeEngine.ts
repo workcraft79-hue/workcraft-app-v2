@@ -6262,22 +6262,6 @@ function evaluateAvailabilityFromSnapshot(input: {
     (maxB, s) => Math.max(maxB, Number(s.bufferAfterMins || 0)),
     0
   );
-  const eligibleBarbersSet: Set<string> | null = (() => {
-    const sets = selectedServices
-      .map((s) =>
-        Array.isArray(s.eligibleStylists) && s.eligibleStylists.length > 0
-          ? s.eligibleStylists
-          : null
-      )
-      .filter((x): x is string[] => Boolean(x));
-    if (sets.length === 0) return null;
-    let common = new Set(sets[0].map((n) => n.toLowerCase()));
-    for (const arr of sets.slice(1)) {
-      const nextSet = new Set(arr.map((n) => n.toLowerCase()));
-      common = new Set([...common].filter((n) => nextSet.has(n)));
-    }
-    return common;
-  })();
 
   const selectedServiceDurationMins = selectedServices.reduce(
     (total, service) => total + clampInteger(service.durationMins, 10, 300, 40),
@@ -6344,13 +6328,6 @@ function evaluateAvailabilityFromSnapshot(input: {
 
     const timeSlot = formatMinutesToTimeSlot(start);
     const barberStatuses: CustomerBarberAvailability[] = barbers.map((barberName) => {
-      if (eligibleBarbersSet && !eligibleBarbersSet.has(barberName.toLowerCase())) {
-        return {
-          name: barberName,
-          available: false,
-          reason: 'Not assigned to selected service',
-        };
-      }
 
       if (!snapshot) {
         const check = isBarberBusyAtWindow(

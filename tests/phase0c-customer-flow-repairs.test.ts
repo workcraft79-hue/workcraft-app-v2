@@ -10,6 +10,8 @@ delete process.env.UPSTASH_REDIS_REST_URL;
 delete process.env.UPSTASH_REDIS_REST_TOKEN;
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'phase0c-offline-test-jwt-secret-key-32bytes';
+process.env.PG_ACTOR_CONTEXT_SECRET =
+  '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
 import { createApiApp } from '../server/app.js';
 import {
@@ -27,6 +29,8 @@ import {
   recordBookingInPostgres,
   seedStagingSalonInPostgres,
   setPgPoolOverrideForTests,
+  searchSalonClientsInPostgres,
+  listClientBookingsInPostgres,
 } from '../server/postgresRepo.js';
 import { canonicalPhoneKey, normalizePhoneToE164 } from '../server/security.js';
 
@@ -139,6 +143,14 @@ function createRepairMockPgPool(seed?: {
   services?: MockService[];
   deals?: MockDeal[];
   clients?: MockClient[];
+      bookings?: MockBooking[];
+  bookingAuditLog?: Array<{
+    id: string;
+    salon_id: string;
+    booking_id: string;
+    action: string;
+    created_at: string;
+  }>;
 }) {
   let state = {
     salons: structuredClone(seed?.salons || []),
@@ -147,7 +159,7 @@ function createRepairMockPgPool(seed?: {
     serviceStylists: [] as Array<{ service_id: string; stylist_id: string }>,
     deals: structuredClone(seed?.deals || []),
     clients: structuredClone(seed?.clients || []),
-    bookings: [] as MockBooking[],
+    bookings: structuredClone(seed?.bookings || []),
     bookingAccessTokens: [] as Array<{
       id: string;
       token_hash: string;
@@ -156,7 +168,7 @@ function createRepairMockPgPool(seed?: {
       expires_at: string;
       revoked_at: string | null;
     }>,
-    bookingAuditLog: [] as Array<{ salon_id: string; booking_id: string; action: string }>,
+    bookingAuditLog: structuredClone(seed?.bookingAuditLog || []),
     counterNotifications: [] as Array<{ salon_id: string; booking_id: string; title: string }>,
   };
 
@@ -205,13 +217,191 @@ function createRepairMockPgPool(seed?: {
         gucs['app.current_user_id'] = String(params[3] ?? '');
         return { rows: [], rowCount: 1 };
       }
-      if (sql.includes("set_config('app.current_")) {
-        assert.equal(inTx, true);
-        const matches = [...sql.matchAll(/set_config\('(app\.current_[a-z_]+)', \$(\d+), true\)/g)];
-        for (const m of matches) {
-          scopedGucs[m[1]] = String(params[Number(m[2]) - 1] ?? '');
+
+if (sql.includes("set_config('app.current_public_code'")) {
+  assert.equal(inTx, true);
+  scopedGucs['app.current_public_code'] = String(params[0] ?? '');
+  scopedGucs['app.current_token_hash'] = String(params[1] ?? '');
+  scopedGucs['app.current_booking_id'] = String(params[2] ?? '');
+  scopedGucs['app.current_client_id'] = String(params[3] ?? '');
+  scopedGucs['app.current_idempotency_key'] = String(params[4] ?? '');
+  scopedGucs['app.current_challenge_id'] = String(params[5] ?? '');
+  return { rows: [], rowCount: 1 };
+}
+
+            // Customer History: salon timezone.
+      if (sql.startsWith('SELECT timezone_iana FROM salons WHERE id = $1')) {
+        const salonId = String(params[0]);
+        const salon = state.salons.find(
+          (s) => s.id === salonId && canSeeSalon(salonId)
+        );
+        return salon
+          ? { rows: [{ timezone_iana: salon.timezone_iana }], rowCount: 1 }
+          : { rows: [], rowCount: 0 };
+      }
+
+      // Customer History: search by normalized phone or customer name.
+      if (sql.includes('FROM clients c') && sql.includes('regexp_replace(')) {
+        const salonId = String(params[0]);
+        const phoneDigits = String(params[1]);
+        if (!canSeeSalon(salonId)) return { rows: [], rowCount: 0 };
+
+        const rows = state.clients
+          .filter((c) => {
+            const storedPhone = c.phone_e164 || c.phone;
+            return (
+              c.salon_id === salonId &&
+              storedPhone.replace(/\D/g, '') === phoneDigits
+            );
+          })
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .map((c) => ({
+            id: c.id,
+            name: c.name,
+            phone: c.phone_e164 || c.phone,
+          }));
+
+        return { rows, rowCount: rows.length };
+      }
+
+      if (
+        sql.includes('FROM clients c') &&
+        sql.includes('LOWER(c.name) LIKE LOWER($2)')
+      ) {
+        const salonId = String(params[0]);
+        const searchName = String(params[1]).replace(/^%|%$/g, '').toLowerCase();
+        if (!canSeeSalon(salonId)) return { rows: [], rowCount: 0 };
+
+        const rows = state.clients
+          .filter(
+            (c) =>
+              c.salon_id === salonId &&
+              c.name.toLowerCase().includes(searchName)
+          )
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .map((c) => ({
+            id: c.id,
+            name: c.name,
+            phone: c.phone_e164 || c.phone,
+          }));
+
+        return { rows, rowCount: rows.length };
+      }
+
+      // Customer History: appointment count for each customer.
+      if (
+        sql.startsWith(
+          'SELECT COUNT(*)::text AS count FROM bookings b WHERE b.salon_id = $1 AND b.client_id = $2'
+        )
+      ) {
+        const salonId = String(params[0]);
+        const clientId = String(params[1]);
+
+        if (!canSeeSalon(salonId)) {
+          return { rows: [{ count: '0' }], rowCount: 1 };
         }
-        return { rows: [], rowCount: 1 };
+
+        const count = state.bookings.filter(
+          (b) => b.salon_id === salonId && b.client_id === clientId
+        ).length;
+
+        return { rows: [{ count: String(count) }], rowCount: 1 };
+      }
+
+      // Customer History: selected customer's joined booking history.
+      if (sql.includes('FROM bookings b JOIN salons s')) {
+        const salonId = String(params[0]);
+        const clientId = String(params[1]);
+
+        if (!canSeeSalon(salonId)) return { rows: [], rowCount: 0 };
+
+        const rows = state.bookings
+          .filter(
+            (b) => b.salon_id === salonId && b.client_id === clientId
+          )
+          .map((b) => {
+            const salon = state.salons.find((s) => s.id === b.salon_id);
+            const customer = state.clients.find((c) => c.id === b.client_id);
+            const stylist = state.stylists.find((st) => st.id === b.stylist_id);
+
+            if (!salon || !customer || !stylist) return null;
+
+            return {
+              id: b.id,
+              salon_id: b.salon_id,
+              salon_public_code: salon.public_code,
+              salon_name: salon.salon_name,
+              public_contact_phone: salon.public_contact_phone,
+              public_whatsapp_phone: salon.public_whatsapp_phone,
+              whatsapp_phone: salon.whatsapp_phone,
+              timezone_offset_hours: salon.timezone_offset_hours,
+              currency_symbol: salon.currency_symbol,
+              default_lang: salon.default_lang,
+              address: salon.address,
+              google_maps_url: salon.google_maps_url,
+              google_review_url: salon.google_review_url,
+              client_id: b.client_id,
+              client_name: customer.name,
+              client_phone: customer.phone_e164 || customer.phone,
+              preferred_language:
+                customer.preferred_lang || customer.preferred_language,
+              stylist_id: b.stylist_id,
+              stylist_name: stylist.name,
+              booking_ref: b.booking_ref,
+              services_snapshot: b.services_snapshot,
+              total_price: b.total_price,
+              total_duration_mins: b.total_duration_mins,
+              starts_at: b.starts_at,
+              ends_at: b.ends_at,
+              status: b.status,
+              source: b.source,
+              deal_id: null,
+              idempotency_key: b.idempotency_key,
+              proof_hash: b.proof_hash,
+              completed_at: null,
+              created_at: b.starts_at,
+            };
+          })
+          .filter((row) => row !== null)
+          .sort(
+            (a, b) =>
+              new Date(b.starts_at).getTime() - new Date(a.starts_at).getTime()
+          );
+
+        return { rows, rowCount: rows.length };
+      }
+
+      // Customer History: booking activity/audit events.
+      if (sql.includes('FROM booking_audit_log')) {
+        const salonId = String(params[0]);
+        const bookingIds = Array.isArray(params[1])
+          ? (params[1] as string[])
+          : [];
+
+        if (!canSeeSalon(salonId)) return { rows: [], rowCount: 0 };
+
+        const rows = state.bookingAuditLog
+          .filter(
+            (event) =>
+              event.salon_id === salonId &&
+              bookingIds.includes(event.booking_id)
+          )
+          .map((event) => ({
+            id: event.id,
+            salon_id: event.salon_id,
+            booking_id: event.booking_id,
+            actor_type: 'SYSTEM',
+            action: event.action,
+            new_state: null,
+            created_at: event.created_at,
+          }))
+          .sort(
+            (a, b) =>
+              new Date(b.created_at).getTime() -
+              new Date(a.created_at).getTime()
+          );
+
+        return { rows, rowCount: rows.length };
       }
 
       if (sql.startsWith('SELECT id FROM salons WHERE public_code = $1')) {
@@ -596,10 +786,12 @@ function createRepairMockPgPool(seed?: {
 
       if (sql.startsWith('INSERT INTO booking_audit_log')) {
         state.bookingAuditLog.push({
-          salon_id: String(params[0]),
-          booking_id: String(params[1]),
-          action: 'CREATED',
-        });
+  id: `audit-${++seq}`,
+  salon_id: String(params[0]),
+  booking_id: String(params[1]),
+  action: 'CREATED',
+  created_at: new Date().toISOString(),
+});
         return { rows: [], rowCount: 1 };
       }
 
@@ -1008,6 +1200,13 @@ test('Public availability requires an active selected service', async () => {
         chair_label: 'Chair 1',
         active: true,
       },
+      {
+        id: '00000000-0000-4000-9000-000000000002',
+        salon_id: '1',
+        name: 'Tariq Mehmood',
+        chair_label: 'Chair 2',
+        active: true,
+      },
     ],
     services: [
       {
@@ -1037,10 +1236,27 @@ test('Public availability requires an active selected service', async () => {
     assert.equal(validService.status, 200);
     const availability = (await validService.json()) as {
       totalDurationMins: number;
-      slots: Array<{ timeSlot: string; barbers: Array<{ available: boolean }> }>;
+      slots: Array<{
+      timeSlot: string;
+      barbers: Array<{ name: string; available: boolean }>;
+      }>;
     };
     assert.equal(availability.totalDurationMins, 30);
-    assert.ok(availability.slots.some((slot) => slot.barbers.some((barber) => barber.available)));
+
+    const openSlot = availability.slots.find((slot) =>
+      slot.barbers.some((barber) => barber.available)
+    );
+    assert.ok(openSlot, 'Expected at least one available slot');
+
+    assert.equal(
+      openSlot.barbers.find((barber) => barber.name === 'Master Aslam')?.available,
+      true
+    );
+    assert.equal(
+      openSlot.barbers.find((barber) => barber.name === 'Tariq Mehmood')?.available,
+      true,
+      'A stylist without a service mapping must still be available when free'
+    );
   } finally {
     await srv.close();
     setPgPoolOverrideForTests(null);
@@ -1752,5 +1968,179 @@ test('Service catalogue authority: booking rejects stale/inactive/deleted PG ser
   assert.equal(localSave.ok, true);
   if (localSave.ok) {
     assert.ok(localSave.personalReturningShareUrl.includes('?c='));
+  }
+});
+
+
+test('Customer History: phone/name search, appointment counts, booking history and audit events are salon-scoped', async () => {
+  const salon = buildSevenCutsMockSalon();
+
+  const stylistId = '00000000-0000-4000-9000-000000000001';
+
+  const client: MockClient = {
+    id: 'customer-history-client-1',
+    salon_id: '1',
+    name: 'Omar Tariq',
+    phone: '03001234567',
+    phone_e164: '+923001234567',
+    preferred_language: 'en',
+    preferred_lang: 'en',
+    birth_day_month: '',
+    birth_date: '',
+    last_completed_visit_at: null,
+    total_visits: 2,
+  };
+
+  const secondClient: MockClient = {
+    ...client,
+    id: 'customer-history-client-2',
+    name: 'Zainab Khan',
+    phone: '03007654321',
+    phone_e164: '+923007654321',
+  };
+
+  const firstBooking: MockBooking = {
+    id: 'customer-history-booking-1',
+    salon_id: '1',
+    client_id: client.id,
+    stylist_id: stylistId,
+    booking_ref: 'CH-001',
+    services_snapshot: [{ name: 'Haircut', price: 800 }],
+    total_price: 800,
+    total_duration_mins: 30,
+    starts_at: '2026-12-10T10:00:00.000Z',
+    ends_at: '2026-12-10T10:30:00.000Z',
+    status: 'COMPLETED',
+    source: 'WEB',
+    idempotency_key: null,
+    proof_hash: 'history-proof-1',
+  };
+
+  const secondBooking: MockBooking = {
+    ...firstBooking,
+    id: 'customer-history-booking-2',
+    booking_ref: 'CH-002',
+    starts_at: '2026-12-15T10:00:00.000Z',
+    ends_at: '2026-12-15T10:30:00.000Z',
+    status: 'CONFIRMED',
+    proof_hash: 'history-proof-2',
+  };
+
+  const mock = createRepairMockPgPool({
+    salons: [salon],
+    stylists: [
+      {
+        id: stylistId,
+        salon_id: '1',
+        name: 'Master Aslam',
+        chair_label: 'Chair 1',
+        active: true,
+      },
+    ],
+    clients: [client, secondClient],
+    bookings: [firstBooking, secondBooking],
+    bookingAuditLog: [
+      {
+        id: 'history-audit-1',
+        salon_id: '1',
+        booking_id: firstBooking.id,
+        action: 'CREATED',
+        created_at: '2026-12-10T09:00:00.000Z',
+      },
+      {
+        id: 'history-audit-2',
+        salon_id: '1',
+        booking_id: firstBooking.id,
+        action: 'COMPLETED',
+        created_at: '2026-12-10T10:30:00.000Z',
+      },
+      {
+        id: 'history-audit-3',
+        salon_id: '1',
+        booking_id: secondBooking.id,
+        action: 'CREATED',
+        created_at: '2026-12-15T09:00:00.000Z',
+      },
+    ],
+  });
+
+  setPgPoolOverrideForTests(mock.pool);
+
+  const ownerActor = {
+    role: 'SALON_OWNER' as const,
+    salonId: '1',
+    userId: 'owner-1',
+  };
+
+  try {
+    // 1. Phone search must match normalized digits against stored E.164.
+    const phoneResult = await searchSalonClientsInPostgres(
+      '1',
+      ownerActor,
+      { phone: '+92 300 1234567' }
+    );
+
+    assert.ok(phoneResult);
+    assert.equal(phoneResult.timezoneIana, 'Asia/Karachi');
+    assert.equal(phoneResult.clients.length, 1);
+    assert.equal(phoneResult.clients[0].id, client.id);
+    assert.equal(phoneResult.clients[0].name, 'Omar Tariq');
+    assert.equal(phoneResult.clients[0].totalAppointments, 2);
+
+    // 2. Name search must return the matching customer.
+    const nameResult = await searchSalonClientsInPostgres(
+      '1',
+      ownerActor,
+      { query: 'omar' }
+    );
+
+    assert.ok(nameResult);
+    assert.equal(nameResult.clients.length, 1);
+    assert.equal(nameResult.clients[0].id, client.id);
+    assert.equal(nameResult.clients[0].totalAppointments, 2);
+
+    // 3. Customer history must return only that customer's bookings.
+    const historyResult = await listClientBookingsInPostgres(
+      '1',
+      ownerActor,
+      client.id
+    );
+
+    assert.ok(historyResult);
+    assert.equal(historyResult.timezoneIana, 'Asia/Karachi');
+    assert.equal(historyResult.bookings.length, 2);
+
+    assert.deepEqual(
+      historyResult.bookings.map((booking) => booking.bookingRef),
+      ['CH-002', 'CH-001']
+    );
+
+    assert.ok(
+      historyResult.bookings.every(
+        (booking) => booking.clientId === client.id
+      )
+    );
+
+    // 4. Activity must include audit events for this customer's bookings.
+    assert.equal(historyResult.auditLog.length, 3);
+    assert.ok(
+      historyResult.auditLog.some((event) => event.action === 'CREATED')
+    );
+    assert.ok(
+      historyResult.auditLog.some((event) => event.action === 'COMPLETED')
+    );
+
+    // 5. Another customer's history must not leak into this customer's result.
+    const otherHistory = await listClientBookingsInPostgres(
+      '1',
+      ownerActor,
+      secondClient.id
+    );
+
+    assert.ok(otherHistory);
+    assert.equal(otherHistory.bookings.length, 0);
+    assert.equal(otherHistory.auditLog.length, 0);
+  } finally {
+    setPgPoolOverrideForTests(null);
   }
 });

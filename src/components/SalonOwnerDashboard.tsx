@@ -121,6 +121,41 @@ interface BookingRecord {
   status: 'CONFIRMED' | 'IN_CHAIR' | 'COMPLETED' | 'CANCELED' | 'NO_SHOW';
 }
 
+interface CustomerSearchResult {
+  id: string;
+  name: string;
+  phone: string;
+  totalAppointments: number;
+}
+
+interface CustomerHistoryBooking {
+  id: string;
+  bookingRef: string;
+  clientName: string;
+  clientPhone: string;
+  stylistName: string;
+  servicesSnapshot: Array<{
+    id?: string;
+    name: string;
+    price?: number;
+    durationMins?: number;
+  }>;
+  totalPrice: number;
+  totalDurationMins: number;
+  startsAtIso: string;
+  endsAtIso: string;
+  status: BookingRecord['status'];
+  source: string;
+  completedAtIso: string | null;
+  createdAtIso: string;
+}
+
+interface CustomerHistoryAuditEvent {
+  id: string;
+  action: string;
+  createdAt: string;
+}
+
 interface OvernightQueueItem {
   id: string;
   clientName: string;
@@ -1785,10 +1820,14 @@ interface SalonOwnerDashboardProps {
   salonCategory?: 'MENS' | 'LADIES';
   onboardedData?: OnboardedSalonPayload | null;
   isFounderInspector?: boolean;
-  sectionMode?: 'LIVE' | 'HISTORY' | 'UPCOMING' | 'PASSES' | 'VOICE' | 'MANAGE';
+
+sectionMode?: 'LIVE' | 'CUSTOMERS' | 'HISTORY' | 'UPCOMING' | 'PASSES' | 'VOICE' | 'MANAGE';
+
+
 onSectionModeChange?: (
-  mode: 'LIVE' | 'HISTORY' | 'UPCOMING' | 'PASSES' | 'VOICE' | 'MANAGE'
+  mode: 'LIVE' | 'CUSTOMERS' | 'HISTORY' | 'UPCOMING' | 'PASSES' | 'VOICE' | 'MANAGE'
 ) => void;
+
   onOwnerLangChange?: (lang: 'en' | 'ur' | 'ar') => void;
   externalHardwareAction?: { type: 'WAKE' | 'AUX' | 'TEST_SPEAKER'; seq: number } | null;
   onHardwareStatusSync?: (status: {
@@ -1932,13 +1971,16 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
   );
 
      // Six-Mode Architecture: LIVE | HISTORY | UPCOMING | PASSES | VOICE | MANAGE
-  type OwnerSectionMode =
-    | 'LIVE'
-    | 'HISTORY'
-    | 'UPCOMING'
-    | 'PASSES'
-    | 'VOICE'
-    | 'MANAGE';
+
+type OwnerSectionMode =
+  | 'LIVE'
+  | 'CUSTOMERS'
+  | 'HISTORY'
+  | 'UPCOMING'
+  | 'PASSES'
+  | 'VOICE'
+  | 'MANAGE';
+
 
   const [internalSectionMode, setInternalSectionMode] =
     useState<OwnerSectionMode>('LIVE');
@@ -3545,6 +3587,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
 
   // Authoritative salon bookings are loaded from PostgreSQL; no fabricated sample appointments.
   const [bookings, setBookings] = useState<BookingRecord[]>([]);
+  const [salonTimezoneIana, setSalonTimezoneIana] = useState('Asia/Karachi');
     // Appointment History is loaded separately from the live booking feed.
   const [historyBookings, setHistoryBookings] = useState<BookingRecord[]>([]);
   const [historyCursor, setHistoryCursor] = useState<{
@@ -3555,6 +3598,18 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [historyReloadKey, setHistoryReloadKey] = useState(0);
+    // Customer History has independent search and selected-customer state.
+  const [customerPhoneSearch, setCustomerPhoneSearch] = useState('');
+  const [customerNameSearch, setCustomerNameSearch] = useState('');
+  const [customerSearchResults, setCustomerSearchResults] = useState<CustomerSearchResult[]>([]);
+  const [selectedCustomer, setSelectedCustomer] = useState<CustomerSearchResult | null>(null);
+  const [customerHistoryBookings, setCustomerHistoryBookings] = useState<CustomerHistoryBooking[]>([]);
+  const [customerHistoryAuditLog, setCustomerHistoryAuditLog] = useState<CustomerHistoryAuditEvent[]>([]);
+  const [customerSearchLoading, setCustomerSearchLoading] = useState(false);
+  const [customerHistoryLoading, setCustomerHistoryLoading] = useState(false);
+  const [customerHistoryError, setCustomerHistoryError] = useState<string | null>(null);
+  const [customerTimezoneIana, setCustomerTimezoneIana] = useState('Asia/Karachi');
+  const customerRequestVersionRef = useRef(0);
     type HistoryApiBooking = {
     id: string;
     bookingRef: string;
@@ -3660,8 +3715,8 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
 
         const data = await response.json() as {
           ok?: boolean;
-          bookings?: HistoryApiBooking[];
           timezoneIana?: string;
+          bookings?: HistoryApiBooking[];
           hasMore?: boolean;
           nextCursor?: { startsAtIso: string; id: string } | null;
         };
@@ -3764,8 +3819,126 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
       }
     }
   };
+    // Search customers by phone (primary) or name (secondary).
+  const searchCustomers = async (searchBy: 'phone' | 'name') => {
+    const searchValue = (
+      searchBy === 'phone' ? customerPhoneSearch : customerNameSearch
+    ).trim();
+
+    if (!searchValue) {
+      setCustomerHistoryError(
+        searchBy === 'phone'
+          ? 'Enter a customer phone number.'
+          : 'Enter a customer name.'
+      );
+      return;
+    }
+
+    const requestVersion = ++customerRequestVersionRef.current;
+
+    setCustomerSearchLoading(true);
+    setCustomerHistoryError(null);
+    setCustomerSearchResults([]);
+    setSelectedCustomer(null);
+    setCustomerHistoryBookings([]);
+    setCustomerHistoryAuditLog([]);
+
+    try {
+      const params = new URLSearchParams({
+        [searchBy === 'phone' ? 'phone' : 'query']: searchValue,
+      });
+
+      const response = await fetch(
+        `/api/salons/${encodeURIComponent(currentSalon.id)}/customers/search?${params.toString()}`,
+        { credentials: 'include' }
+      );
+
+      if (!response.ok) {
+        throw new Error('Could not search customers.');
+      }
+
+      const data = await response.json() as {
+        ok?: boolean;
+        clients?: CustomerSearchResult[];
+        timezoneIana?: string;
+      };
+
+      if (!data.ok || !Array.isArray(data.clients)) {
+        throw new Error('Invalid customer search response.');
+      }
+
+      if (requestVersion !== customerRequestVersionRef.current) return;
+
+      setCustomerSearchResults(data.clients);
+      setCustomerTimezoneIana(data.timezoneIana || 'Asia/Karachi');
+    } catch (error) {
+      if (requestVersion === customerRequestVersionRef.current) {
+        setCustomerHistoryError(
+          error instanceof Error ? error.message : 'Could not search customers.'
+        );
+      }
+    } finally {
+      if (requestVersion === customerRequestVersionRef.current) {
+        setCustomerSearchLoading(false);
+      }
+    }
+  };
+
+  // Load read-only booking and audit history for the selected customer.
+  const loadCustomerHistory = async (customer: CustomerSearchResult) => {
+    const requestVersion = ++customerRequestVersionRef.current;
+
+    setSelectedCustomer(customer);
+    setCustomerHistoryBookings([]);
+    setCustomerHistoryAuditLog([]);
+    setCustomerHistoryError(null);
+    setCustomerHistoryLoading(true);
+
+    try {
+      const params = new URLSearchParams({ clientId: customer.id });
+
+      const response = await fetch(
+        `/api/salons/${encodeURIComponent(currentSalon.id)}/customers/history?${params.toString()}`,
+        { credentials: 'include' }
+      );
+
+      if (!response.ok) {
+        throw new Error('Could not load customer history.');
+      }
+
+      const data = await response.json() as {
+        ok?: boolean;
+        bookings?: CustomerHistoryBooking[];
+        auditLog?: CustomerHistoryAuditEvent[];
+        timezoneIana?: string;
+      };
+
+      if (!data.ok || !Array.isArray(data.bookings) || !Array.isArray(data.auditLog)) {
+        throw new Error('Invalid customer history response.');
+      }
+
+      if (requestVersion !== customerRequestVersionRef.current) return;
+
+      setCustomerHistoryBookings(data.bookings);
+      setCustomerHistoryAuditLog(data.auditLog);
+      setCustomerTimezoneIana(data.timezoneIana || 'Asia/Karachi');
+    } catch (error) {
+      if (requestVersion === customerRequestVersionRef.current) {
+        setCustomerHistoryError(
+          error instanceof Error ? error.message : 'Could not load customer history.'
+        );
+      }
+    } finally {
+      if (requestVersion === customerRequestVersionRef.current) {
+        setCustomerHistoryLoading(false);
+      }
+    }
+  };
   const [stylistMetrics,setStylistMetrics]=useState<Array<{stylistName:string;completedBookings:number;completedRevenue:number;averageRating:number|null;repeatCustomerRate:number|null;topServices:Array<{name:string;count:number;percentage:number}>}>>([]);
   const [performanceNotice,setPerformanceNotice]=useState<string|null>(null);
+  const [performancePeriod, setPerformancePeriod] = useState<
+  'MONTHLY' | 'YEARLY' | 'LIFETIME'
+>('LIFETIME');
   const [bookingsNotice, setBookingsNotice] = useState<BookingNoticeCode>(null);
   // Bookings the server refused to auto-complete; skipped so they are not retried every 20 seconds.
   const rejectedAutoCompleteIdsRef = useRef<Set<string>>(new Set());
@@ -4463,7 +4636,8 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
         }
         const data = (await res.json()) as {
           ok?: boolean;
-          auditLog?: Array<{
+timezoneIana?: string;
+auditLog?: Array<{
             id: string;
             actorType: 'CUSTOMER' | 'OWNER' | 'SYSTEM';
             action: 'CREATED' | 'RESCHEDULED' | 'CANCELED' | 'IN_CHAIR' | 'COMPLETED' | 'NO_SHOW';
@@ -4492,6 +4666,9 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
           return;
         }
 
+        const timezoneIana = data.timezoneIana || 'Asia/Karachi';
+setSalonTimezoneIana(timezoneIana);
+
         const auditRows = Array.isArray(data.auditLog) ? data.auditLog : [];
         let customerEventCount = 0;
         if (!hasHydratedBookingAuditRef.current) {
@@ -4514,12 +4691,22 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
 
         const nextBookings: BookingRecord[] = data.bookings.map((booking) => {
           const startsAtMs = Date.parse(booking.startsAtIso);
-          const salonLocal = new Date(startsAtMs + Number(booking.timezoneOffsetHours || 0) * 3600000);
-          const hour24 = salonLocal.getUTCHours();
-          const hour12 = hour24 % 12 || 12;
-          const meridiem = hour24 >= 12 ? 'PM' : 'AM';
-          const dateLabel = salonLocal.toISOString().slice(0, 10);
-          const timeLabel = `${String(hour12).padStart(2, '0')}:${String(salonLocal.getUTCMinutes()).padStart(2, '0')} ${meridiem}`;
+
+const localParts = new Intl.DateTimeFormat('en-US', {
+  timeZone: timezoneIana,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: true,
+}).formatToParts(new Date(startsAtMs));
+
+const getLocalPart = (type: string) =>
+  localParts.find((part) => part.type === type)?.value || '';
+
+const dateLabel = `${getLocalPart('year')}-${getLocalPart('month')}-${getLocalPart('day')}`;
+const timeLabel = `${getLocalPart('hour')}:${getLocalPart('minute')} ${getLocalPart('dayPeriod')}`;
           const sourceType: BookingRecord['sourceType'] =
             booking.source === 'WEB_QR'
               ? 'WEB_QR'
@@ -4727,18 +4914,52 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
   }, [publicCodeChecked, resolvedSalonPublicCode]);
 
 
-  useEffect(()=>{let cancelled=false;const load=async()=>{try{
-    const res=await fetch(`/api/salons/${encodeURIComponent(currentSalon.id)}/stylist-performance`,{credentials:'include'});
-    const data=await res.json();if(!res.ok||!data?.ok)throw new Error(data?.error||'Performance data unavailable.');
-    if(!cancelled){setStylistMetrics(Array.isArray(data.metrics)?data.metrics:[]);setPerformanceNotice(null);}
-  }catch(err){if(!cancelled)setPerformanceNotice(err instanceof Error?err.message:'Performance data unavailable.');}};
-  void load();return()=>{cancelled=true;};},[currentSalon.id]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const load = async () => {
+      try {
+        const res = await fetch(
+          `/api/salons/${encodeURIComponent(currentSalon.id)}/stylist-performance?period=${performancePeriod}`,
+          { credentials: 'include' }
+        );
+
+        const data = await res.json();
+
+        if (!res.ok || !data?.ok) {
+          throw new Error(data?.error || 'Performance data unavailable.');
+        }
+
+        if (!cancelled) {
+          setStylistMetrics(Array.isArray(data.metrics) ? data.metrics : []);
+          setPerformanceNotice(null);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setPerformanceNotice(
+            err instanceof Error
+              ? err.message
+              : 'Performance data unavailable.'
+          );
+        }
+      }
+    };
+
+    void load();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentSalon.id, performancePeriod]);
+
 
   const handleAddStylistLeave = async (e: React.FormEvent) => {
     e.preventDefault();
     const targetStylist = leaveStylistName || barbersList[0];
     if (!targetStylist || !leaveDate) return;
     setSavingLeave(true);
+
     try {
       const res = await fetch(
         `/api/salons/${encodeURIComponent(currentSalon.id)}/stylist-leaves`,
@@ -4748,14 +4969,17 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             stylistName: targetStylist,
-            date:leaveDate,startDate:leaveDate,endDate:leaveEndDate||leaveDate,
-            fullDay:leaveFullDay,
+            date: leaveDate,
+            startDate: leaveDate,
+            endDate: leaveEndDate || leaveDate,
+            fullDay: leaveFullDay,
             startTime: leaveFullDay ? undefined : leaveStartTime,
             endTime: leaveFullDay ? undefined : leaveEndTime,
             reason: leaveReason.trim() || undefined,
           }),
         }
       );
+
       const data = await res.json();
       if (res.ok && data.state) {
         setConciergeState(data.state);
@@ -5607,7 +5831,22 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
       ? 'PRO'
       : 'PRO++';
 
-  const sortedBookings = [...bookings].sort(
+  const todayParts = new Intl.DateTimeFormat('en-US', {
+  timeZone: salonTimezoneIana,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+}).formatToParts(new Date());
+
+const todaySalonDate = [
+  todayParts.find((part) => part.type === 'year')?.value || '',
+  todayParts.find((part) => part.type === 'month')?.value || '',
+  todayParts.find((part) => part.type === 'day')?.value || '',
+].join('-');
+
+const sortedBookings = bookings
+  .filter((booking) => booking.appointmentDate === todaySalonDate)
+  .sort(
     (a, b) => parseTimeSlotMinutes(a.timeSlot) - parseTimeSlotMinutes(b.timeSlot)
   );
   const todayTotalRevenue = bookings.reduce((sum, b) => sum + b.price, 0);
@@ -7246,6 +7485,235 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
         </div>
       )}
 
+
+      {/* CUSTOMER HISTORY — READ-ONLY CUSTOMER SEARCH AND BOOKING RECORDS */}
+      {currentSectionMode === 'CUSTOMERS' && (
+        <div className="space-y-4" dir={isOwnerRtl ? 'rtl' : 'ltr'}>
+          <section className="rounded-2xl border border-[#30363D] bg-[#161B22] p-4 sm:p-5 space-y-4">
+            <div className="flex items-center gap-2 border-b border-[#30363D] pb-3">
+              <UserCheck className="size-5 text-[#06B6D4]" />
+              <div>
+                <h2 className="text-sm font-black uppercase tracking-wider text-[#F0F6FC]">
+                  {localizedOwnerText(ownerLang, 'Customer History', 'کسٹمر ہسٹری', 'سجل العملاء')}
+                </h2>
+                <p className="text-xs text-[#8B949E] mt-1">
+                  {localizedOwnerText(ownerLang, 'Search customers and review their previous appointments.', 'کسٹمر تلاش کریں اور پچھلی اپائنٹمنٹس دیکھیں۔', 'ابحث عن العملاء وراجع مواعيدهم السابقة.')}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <form
+                className="space-y-2"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void searchCustomers('phone');
+                }}
+              >
+                <label className="block text-xs font-bold text-[#C9D1D9]">
+                  {localizedOwnerText(ownerLang, 'Search by phone (Primary)', 'فون سے تلاش (بنیادی)', 'البحث بالهاتف (أساسي)')}
+                </label>
+                <input
+                  type="tel"
+                  value={customerPhoneSearch}
+                  onChange={(event) => setCustomerPhoneSearch(event.target.value)}
+                  placeholder="+92..."
+                  dir="ltr"
+                  className="w-full rounded-xl border border-[#30363D] bg-[#0D1117] px-3 py-3 text-sm text-[#F0F6FC] outline-none focus:border-[#06B6D4]"
+                />
+                <button
+                  type="submit"
+                  disabled={customerSearchLoading}
+                  className="w-full min-h-[42px] rounded-xl bg-[#06B6D4] px-4 py-2 text-xs font-bold text-[#0D1117] disabled:opacity-50"
+                >
+                  {customerSearchLoading
+                    ? localizedOwnerText(ownerLang, 'Searching…', 'تلاش جاری ہے…', 'جارٍ البحث…')
+                    : localizedOwnerText(ownerLang, 'Search Phone', 'فون تلاش کریں', 'ابحث بالهاتف')}
+                </button>
+              </form>
+
+              <form
+                className="space-y-2"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void searchCustomers('name');
+                }}
+              >
+                <label className="block text-xs font-bold text-[#C9D1D9]">
+                  {localizedOwnerText(ownerLang, 'Search by customer name', 'کسٹمر کے نام سے تلاش', 'البحث باسم العميل')}
+                </label>
+                <input
+                  type="text"
+                  value={customerNameSearch}
+                  onChange={(event) => setCustomerNameSearch(event.target.value)}
+                  placeholder={localizedOwnerText(ownerLang, 'Customer name', 'کسٹمر کا نام', 'اسم العميل')}
+                  className="w-full rounded-xl border border-[#30363D] bg-[#0D1117] px-3 py-3 text-sm text-[#F0F6FC] outline-none focus:border-[#06B6D4]"
+                />
+                <button
+                  type="submit"
+                  disabled={customerSearchLoading}
+                  className="w-full min-h-[42px] rounded-xl border border-[#06B6D4] px-4 py-2 text-xs font-bold text-[#06B6D4] disabled:opacity-50"
+                >
+                  {customerSearchLoading
+                    ? localizedOwnerText(ownerLang, 'Searching…', 'تلاش جاری ہے…', 'جارٍ البحث…')
+                    : localizedOwnerText(ownerLang, 'Search Name', 'نام تلاش کریں', 'ابحث بالاسم')}
+                </button>
+              </form>
+            </div>
+
+            {customerHistoryError && (
+              <p role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
+                {customerHistoryError}
+              </p>
+            )}
+
+            <div className="space-y-2">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[#8B949E]">
+                {localizedOwnerText(ownerLang, 'Search Results', 'تلاش کے نتائج', 'نتائج البحث')}
+              </h3>
+
+              {customerSearchResults.length === 0 && !customerSearchLoading && (
+                <p className="rounded-xl border border-dashed border-[#30363D] p-4 text-center text-xs text-[#8B949E]">
+                  {localizedOwnerText(ownerLang, 'No customers found yet. Search by phone or name.', 'ابھی کوئی کسٹمر نہیں ملا۔ فون یا نام سے تلاش کریں۔', 'لم يتم العثور على عملاء. ابحث بالهاتف أو الاسم.')}
+                </p>
+              )}
+
+              {customerSearchResults.map((customer) => (
+                <button
+                  key={customer.id}
+                  type="button"
+                  onClick={() => void loadCustomerHistory(customer)}
+                  className={`w-full rounded-xl border p-3 text-left transition ${
+                    selectedCustomer?.id === customer.id
+                      ? 'border-[#06B6D4] bg-[#0D2138]'
+                      : 'border-[#30363D] bg-[#0D1117] hover:border-[#06B6D4]/60'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-bold text-[#F0F6FC]">{customer.name}</p>
+                      <p dir="ltr" className="mt-1 text-xs text-[#8B949E] text-left">{customer.phone}</p>
+                    </div>
+                    <span className="rounded-lg bg-[#161B22] px-3 py-2 text-xs text-[#06B6D4]">
+                      {customer.totalAppointments} {localizedOwnerText(ownerLang, 'appointments', 'اپائنٹمنٹس', 'مواعيد')}
+                    </span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </section>
+
+          {selectedCustomer && (
+            <section className="rounded-2xl border border-[#30363D] bg-[#161B22] p-4 sm:p-5 space-y-4">
+              <div className="border-b border-[#30363D] pb-3">
+                <h3 className="text-sm font-black text-[#F0F6FC]">{selectedCustomer.name}</h3>
+                <p dir="ltr" className="mt-1 text-xs text-[#8B949E] text-left">{selectedCustomer.phone}</p>
+                <p className="mt-1 text-xs text-[#06B6D4]">
+                  {selectedCustomer.totalAppointments} {localizedOwnerText(ownerLang, 'total appointments', 'کل اپائنٹمنٹس', 'إجمالي المواعيد')}
+                </p>
+              </div>
+
+              {customerHistoryLoading && (
+                <p className="py-4 text-center text-xs text-[#8B949E]">
+                  {localizedOwnerText(ownerLang, 'Loading customer history…', 'کسٹمر ہسٹری لوڈ ہو رہی ہے…', 'جارٍ تحميل سجل العميل…')}
+                </p>
+              )}
+
+              {!customerHistoryLoading && (
+                <>
+                  <div className="space-y-3">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-[#06B6D4]">
+                      {localizedOwnerText(ownerLang, 'Booking History', 'بکنگ ہسٹری', 'سجل الحجوزات')}
+                    </h4>
+
+                    {customerHistoryBookings.length === 0 && (
+                      <p className="text-xs text-[#8B949E]">
+                        {localizedOwnerText(ownerLang, 'No booking records found.', 'کوئی بکنگ ریکارڈ نہیں ملا۔', 'لا توجد سجلات حجوزات.')}
+                      </p>
+                    )}
+
+                    {customerHistoryBookings.map((booking) => (
+                      <article key={booking.id} className="rounded-xl border border-[#30363D] bg-[#0D1117] p-3 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-[#F0F6FC]">{booking.bookingRef}</span>
+                          <span className="rounded-md border border-[#30363D] px-2 py-1 text-[10px] font-bold text-[#06B6D4]">
+                            {booking.status.replace('_', ' ')}
+                          </span>
+                        </div>
+
+                        <p className="text-xs text-[#C9D1D9]">
+                          {booking.servicesSnapshot.map((service) => service.name).join(', ') || '—'}
+                        </p>
+
+                        <div className="grid grid-cols-2 gap-3 text-xs">
+                          <div>
+                            <p className="text-[#8B949E]">{localizedOwnerText(ownerLang, 'Stylist', 'اسٹائلسٹ', 'مصفف الشعر')}</p>
+                            <p className="mt-1 text-[#C9D1D9]">{booking.stylistName}</p>
+                          </div>
+                          <div>
+                            <p className="text-[#8B949E]">{localizedOwnerText(ownerLang, 'Date & Time', 'تاریخ اور وقت', 'التاريخ والوقت')}</p>
+                            <p dir="ltr" className="mt-1 text-left text-[#C9D1D9]">
+                              {new Intl.DateTimeFormat(
+                                ownerLang === 'ur' ? 'ur-PK' : ownerLang === 'ar' ? 'ar' : 'en-GB',
+                                {
+                                  timeZone: customerTimezoneIana,
+                                  dateStyle: 'medium',
+                                  timeStyle: 'short',
+                                }
+                              ).format(new Date(booking.startsAtIso))}
+                            </p>
+                          </div>
+                          <div>
+  <p className="text-[#8B949E]">{localizedOwnerText(ownerLang, 'Total Price', 'کل قیمت', 'السعر الإجمالي')}</p>
+  <p className="mt-1 text-[#C9D1D9]">{booking.totalPrice}</p>
+</div>
+<div>
+  <p className="text-[#8B949E]">{localizedOwnerText(ownerLang, 'Duration', 'دورانیہ', 'المدة')}</p>
+                            <p className="mt-1 text-[#C9D1D9]">{booking.totalDurationMins} min</p>
+                          </div>
+                          <div>
+                            <p className="text-[#8B949E]">{localizedOwnerText(ownerLang, 'Source', 'ذریعہ', 'المصدر')}</p>
+                            <p className="mt-1 text-[#C9D1D9]">{booking.source}</p>
+                          </div>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+
+                  <div className="space-y-3 border-t border-[#30363D] pt-4">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-[#06B6D4]">
+                      {localizedOwnerText(ownerLang, 'Booking Activity', 'بکنگ سرگرمیاں', 'نشاط الحجز')}
+                    </h4>
+
+                    {customerHistoryAuditLog.length === 0 && (
+                      <p className="text-xs text-[#8B949E]">
+                        {localizedOwnerText(ownerLang, 'No activity events recorded.', 'کوئی سرگرمی ریکارڈ نہیں ہوئی۔', 'لا توجد أحداث نشاط مسجلة.')}
+                      </p>
+                    )}
+
+                    {customerHistoryAuditLog.map((event) => (
+                      <div key={event.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#30363D] bg-[#0D1117] p-3">
+                        <span className="text-xs font-bold text-[#C9D1D9]">{event.action.replace('_', ' ')}</span>
+                        <span dir="ltr" className="text-[10px] text-[#8B949E]">
+                          {new Intl.DateTimeFormat(
+                            ownerLang === 'ur' ? 'ur-PK' : ownerLang === 'ar' ? 'ar' : 'en-GB',
+                            {
+                              timeZone: customerTimezoneIana,
+                              dateStyle: 'medium',
+                              timeStyle: 'short',
+                            }
+                          ).format(new Date(event.createdAt))}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </section>
+          )}
+        </div>
+      )}
+
       {/* ========================================================================= */}
       {/* VIEW 2: DEDICATED "PASSES & EVENTS" (NON-DAILY PREPAID & BRIDAL TRACKING)  */}
       {/* ========================================================================= */}
@@ -8029,10 +8497,32 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
               </div>
             </PortalCard>
 
-            {/* Individual Stylist Performance — lifetime PostgreSQL history */}
+            {/* Individual Stylist Performance — period-based PostgreSQL history */}
             <PortalCard title={localizedOwnerText(ownerLang,'Stylist Performance','اسٹائلسٹ کی کارکردگی','أداء مصفف الشعر')} kicker={localizedOwnerText(ownerLang,'SELECT A STYLIST TO VIEW THEIR COMPLETE HISTORY','مکمل کارکردگی دیکھنے کے لیے اسٹائلسٹ منتخب کریں','اختر مصفف الشعر لعرض سجله الكامل')}>
               <div className="space-y-3">
                 {performanceNotice && <p role="alert" className="text-xs text-[#F87171]">{performanceNotice}</p>}
+                <div className="flex flex-wrap gap-2">
+                  {([
+                    ['MONTHLY', localizedOwnerText(ownerLang, 'Monthly', 'ماہانہ', 'شهري')],
+                    ['YEARLY', localizedOwnerText(ownerLang, 'Yearly', 'سالانہ', 'سنوي')],
+                    ['LIFETIME', localizedOwnerText(ownerLang, 'Lifetime', 'مکمل مدت', 'كل المدة')],
+                  ] as const).map(([period, label]) => (
+                    <button
+                      key={period}
+                      type="button"
+                      onClick={() => setPerformancePeriod(period)}
+                      aria-pressed={performancePeriod === period}
+                      className={`min-h-[42px] rounded-xl border px-4 py-2 text-xs font-bold transition ${
+                        performancePeriod === period
+                          ? 'border-[#06B6D4] bg-[#0D2138] text-[#06B6D4]'
+                          : 'border-[#30363D] bg-[#0D1117] text-[#C9D1D9] hover:border-[#06B6D4]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
                 <div className="flex flex-wrap gap-2">
                   {barbersList.map(name => <button key={name} type="button" onClick={() => setSelectedBarberForServices(selectedBarberForServices===name?null:name)} aria-expanded={selectedBarberForServices===name} className={`min-h-[44px] rounded-xl border px-4 py-2 text-xs font-bold transition ${selectedBarberForServices===name?'border-[#06B6D4] bg-[#0D2138] text-[#06B6D4]':'border-[#30363D] bg-[#0D1117] text-[#C9D1D9] hover:border-[#06B6D4]'}`}>{name}</button>)}
                 </div>
@@ -8041,7 +8531,15 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                   if(!row)return <p className="rounded-xl border border-[#30363D] p-4 text-xs text-[#8B949E]">{localizedOwnerText(ownerLang,'No completed booking history recorded for this stylist yet.','اس اسٹائلسٹ کے لیے ابھی مکمل بکنگ کا ریکارڈ موجود نہیں۔','لا يوجد سجل حجوزات مكتملة لهذا المصفف حتى الآن.')}</p>;
                   return <div className="rounded-2xl border border-[#30363D] bg-[#0D1117] p-4 space-y-3">
                     <h3 className="text-base font-bold text-[#F0F6FC]">{row.stylistName}</h3>
-                    <p className="text-[10px] uppercase tracking-wide text-[#8B949E]">{localizedOwnerText(ownerLang,'Lifetime salon record · all saved years','سیلون کے ساتھ مکمل مدت کا ریکارڈ · تمام محفوظ سال','السجل الكامل مع الصالون · جميع السنوات المحفوظة')}</p>
+
+                    <p className="text-[10px] uppercase tracking-wide text-[#8B949E]">
+                      {performancePeriod === 'MONTHLY'
+                        ? localizedOwnerText(ownerLang, 'Monthly salon record', 'ماہانہ سیلون ریکارڈ', 'السجل الشهري للصالون')
+                        : performancePeriod === 'YEARLY'
+                          ? localizedOwnerText(ownerLang, 'Yearly salon record', 'سالانہ سیلون ریکارڈ', 'السجل السنوي للصالون')
+                          : localizedOwnerText(ownerLang, 'Lifetime salon record · all saved years', 'سیلون کے ساتھ مکمل مدت کا ریکارڈ · تمام محفوظ سال', 'السجل الكامل مع الصالون · جميع السنوات المحفوظة')}
+                    </p>
+
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       <div className="rounded-lg bg-[#161B22] p-3"><span className="text-[10px] text-[#8B949E]">{localizedOwnerText(ownerLang,'Completed bookings','مکمل بکنگز','الحجوزات المكتملة')}</span><p className="text-lg font-bold">{row.completedBookings}</p></div>
                       <div className="rounded-lg bg-[#161B22] p-3"><span className="text-[10px] text-[#8B949E]">{localizedOwnerText(ownerLang,'Completed booking value','مکمل بکنگز کی مالیت','قيمة الحجوزات المكتملة')}</span><p className="text-lg font-bold">{row.completedRevenue.toLocaleString()}</p></div>
@@ -8056,51 +8554,81 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
 
             {/* Stylist Leaves & Off-Hours Manager */}
             <PortalCard
-              title="Stylist Leave & Schedule Blocks"
-              kicker="REAL-TIME AVAILABILITY EXCLUSIONS"
+              title={localizedOwnerText(ownerLang, 'Stylist Leave & Schedule Blocks', 'اسٹائلسٹ کی چھٹی اور شیڈول بلاکس', 'إجازات المصففين وفترات حظر الجدولة')}
+              kicker={localizedOwnerText(ownerLang, 'REAL-TIME AVAILABILITY EXCLUSIONS', 'دستیابی سے متعلق فوری استثنا', 'استثناءات التوفر الفورية')}
             >
               <div className="space-y-4">
                 <form
                   onSubmit={handleAddStylistLeave}
                   className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-end"
                 >
-                  <label className="space-y-1 block">
-                    <span className="text-[11px] font-mono text-[#8B949E]">Stylist / Barber</span>
-                    <select
-                      value={leaveStylistName || barbersList[0] || ''}
-                      onChange={(e) => setLeaveStylistName(e.target.value)}
-                      className="w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-3 text-xs font-mono text-[#F0F6FC]"
-                    >
-                      {barbersList.map((b) => (
-                        <option key={b} value={b}>
-                          {b}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
 
-                  <label className="space-y-1 block">
-                    <span className="text-[11px] font-mono text-[#8B949E]">Start date</span>
-                    <input type="date" dir="ltr" value={leaveDate} onChange={e=>{setLeaveDate(e.target.value);if(leaveEndDate<e.target.value)setLeaveEndDate(e.target.value);}} className="w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-3 text-xs font-mono text-[#F0F6FC]"/>
-                  </label>
-                  <label className="space-y-1 block"><span className="text-[11px] font-mono text-[#8B949E]">End date (inclusive)</span>
-                    <input type="date" dir="ltr" min={leaveDate} value={leaveEndDate} onChange={e=>setLeaveEndDate(e.target.value)} className="w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-3 text-xs font-mono text-[#F0F6FC]"/>
-                  </label>
 
-                  <label className="space-y-1 block">
-                    <span className="text-[11px] font-mono text-[#8B949E]">Leave Type</span>
-                    <button
-                      type="button"
-                      onClick={() => setLeaveFullDay((v) => !v)}
-                      className={`w-full min-h-[44px] rounded-xl border px-3 text-xs font-mono font-bold transition ${
-                        leaveFullDay
-                          ? 'border-[#D29922] bg-[#3B2E0B] text-[#D29922]'
-                          : 'border-[#06B6D4] bg-[#0D1117] text-[#06B6D4]'
-                      }`}
-                    >
-                      {leaveFullDay ? 'Full Day Off' : 'Time Window'}
-                    </button>
-                  </label>
+  <label className="space-y-1 block">
+    <span className="text-[11px] font-mono text-[#8B949E]">
+      {localizedOwnerText(ownerLang, 'Stylist / Barber', 'اسٹائلسٹ / حجام', 'المصفف / الحلاق')}
+    </span>
+    <select
+      value={leaveStylistName || barbersList[0] || ''}
+      onChange={(e) => setLeaveStylistName(e.target.value)}
+      className="w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-3 text-xs font-mono text-[#F0F6FC]"
+    >
+      {barbersList.map((b) => (
+        <option key={b} value={b}>
+          {b}
+        </option>
+      ))}
+    </select>
+  </label>
+
+<label className="space-y-1 block">
+  <span className="text-[11px] font-mono text-[#8B949E]">
+    {localizedOwnerText(ownerLang, 'Start date', 'شروع ہونے کی تاریخ', 'تاريخ البدء')}
+  </span>
+  <input
+    type="date"
+    dir="ltr"
+    value={leaveDate}
+    onChange={e => {
+      setLeaveDate(e.target.value);
+      if (leaveEndDate < e.target.value) setLeaveEndDate(e.target.value);
+    }}
+    className="w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-3 text-xs font-mono text-[#F0F6FC]"
+  />
+</label>
+
+<label className="space-y-1 block">
+  <span className="text-[11px] font-mono text-[#8B949E]">
+    {localizedOwnerText(ownerLang, 'End date (inclusive)', 'آخری تاریخ (شامل)', 'تاريخ الانتهاء (شامل)')}
+  </span>
+  <input
+    type="date"
+    dir="ltr"
+    min={leaveDate}
+    value={leaveEndDate}
+    onChange={e => setLeaveEndDate(e.target.value)}
+    className="w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-3 text-xs font-mono text-[#F0F6FC]"
+  />
+</label>
+
+<label className="space-y-1 block">
+  <span className="text-[11px] font-mono text-[#8B949E]">
+    {localizedOwnerText(ownerLang, 'Leave Type', 'چھٹی کی قسم', 'نوع الإجازة')}
+  </span>
+  <button
+    type="button"
+    onClick={() => setLeaveFullDay((v) => !v)}
+    className={`w-full min-h-[44px] rounded-xl border px-3 text-xs font-mono font-bold transition ${
+      leaveFullDay
+        ? 'border-[#D29922] bg-[#3B2E0B] text-[#D29922]'
+        : 'border-[#06B6D4] bg-[#0D1117] text-[#06B6D4]'
+    }`}
+  >
+    {leaveFullDay
+  ? localizedOwnerText(ownerLang, 'Full Day Off', 'پورے دن کی چھٹی', 'إجازة ليوم كامل')
+  : localizedOwnerText(ownerLang, 'Time Window', 'مخصوص وقت', 'فترة زمنية')}
+  </button>
+</label>
 
                   {!leaveFullDay ? (
                     <div className="grid grid-cols-2 gap-1.5">
@@ -8126,7 +8654,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                       type="text"
                       value={leaveReason}
                       onChange={(e) => setLeaveReason(e.target.value)}
-                      placeholder="Reason (optional)"
+                      placeholder={localizedOwnerText(ownerLang, 'Reason (optional)', 'وجہ (اختیاری)', 'السبب (اختياري)')}
                       className="min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-3 text-xs text-[#F0F6FC]"
                     />
                   )}
@@ -8136,7 +8664,9 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                     disabled={savingLeave}
                     className="min-h-[44px] rounded-xl bg-[#06B6D4] hover:bg-[#22D3EE] text-[#0D1117] px-4 text-xs font-mono font-bold uppercase transition"
                   >
-                    {savingLeave ? 'Saving...' : 'Add Leave'}
+                    {savingLeave
+  ? localizedOwnerText(ownerLang, 'Saving...', 'محفوظ ہو رہا ہے...', 'جارٍ الحفظ...')
+  : localizedOwnerText(ownerLang, 'Add Leave', 'چھٹی شامل کریں', 'إضافة إجازة')}
                   </button>
                 </form>
 
@@ -8152,14 +8682,16 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                             {lv.stylistName} · <span className="font-mono text-[#D29922]">{(lv.startDate || lv.date) === (lv.endDate || lv.date) ? (lv.startDate || lv.date) : (lv.startDate || lv.date) + ' – ' + (lv.endDate || lv.date)}</span>
                           </p>
                           <p className="text-[11px] font-mono text-[#8B949E]">
-                            {lv.fullDay ? 'Full Day Off' : `${lv.startTime} – ${lv.endTime}`}
+                            {lv.fullDay
+  ? localizedOwnerText(ownerLang, 'Full Day Off', 'پورے دن کی چھٹی', 'إجازة ليوم كامل')
+  : `${lv.startTime} – ${lv.endTime}`}
                             {lv.reason ? ` · ${lv.reason}` : ''}
                           </p>
                         </div>
                         <button
                           type="button"
                           onClick={() => void handleDeleteStylistLeave(lv.id)}
-                          aria-label="Remove leave"
+                          aria-label={localizedOwnerText(ownerLang, 'Remove leave', 'چھٹی ختم کریں', 'إزالة الإجازة')}
                           className="size-8 rounded-lg border border-[#30363D] text-[#8B949E] hover:text-[#F85149] grid place-items-center shrink-0"
                         >
                           <Trash2 className="size-3.5" />
@@ -8169,7 +8701,12 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
                   </div>
                 ) : (
                   <p className="text-xs font-mono text-[#8B949E]">
-                    No active stylist leaves scheduled. All rostered staff show open during salon hours.
+                  {localizedOwnerText(
+  ownerLang,
+  'No active stylist leaves scheduled. All rostered staff show open during salon hours.',
+  'فی الحال کسی اسٹائلسٹ کی چھٹی مقرر نہیں۔ تمام عملہ سیلون کے اوقات میں دستیاب ہے۔',
+  'لا توجد إجازات نشطة للمصففين. يظهر جميع الموظفين المجدولين متاحين خلال ساعات الصالون.'
+)}
                   </p>
                 )}
               </div>
