@@ -708,8 +708,10 @@ export async function persistPostgresSnapshotMirror(
     );
   }
 
-  const pool = getPgPool();
-  if (!pool) return;
+    const pool = getPgPool();
+  if (!pool) {
+    throw new Error('PostgreSQL is not configured');
+  }
 
   const packageTier =
     params.planTier === 'STARTER' ||
@@ -949,7 +951,9 @@ export async function syncSalonStylistsInPostgres(
   assertOwnerOrFounderActor(actor, salonId, 'syncSalonStylistsInPostgres');
 
   const pool = getPgPool();
-  if (!pool) return;
+  if (!pool) {
+  throw new Error('PostgreSQL is not configured');
+}
 
   const cleaned = barbers
     .map((b) => (typeof b === 'string' ? b.trim() : ''))
@@ -1056,6 +1060,70 @@ export async function syncSalonStylistsInPostgres(
           AND LOWER(BTRIM(name)) <> ALL($2::text[])`,
       [salonId, normalized]
     );
+  });
+}
+
+
+export async function listActiveSalonStylistsInPostgres(
+  salonId: string,
+  actor: PgActorContext
+): Promise<string[]> {
+  assertOwnerOrFounderActor(
+    actor,
+    salonId,
+    'listActiveSalonStylistsInPostgres'
+  );
+
+  const pool = getPgPool();
+  if (!pool) {
+    throw new Error('PostgreSQL is not configured');
+  }
+
+  return withPgTransaction(actor, async (client) => {
+    const result = await client.query<{ name: string }>(
+      `SELECT name
+         FROM stylists
+        WHERE salon_id = $1
+          AND active = TRUE
+        ORDER BY created_at ASC`,
+      [salonId]
+    );
+
+    return result.rows.map((row) => row.name);
+  });
+}
+
+export interface PgSalonStylistRecord {
+  id: string;
+  name: string;
+}
+
+export async function listActiveSalonStylistRecordsInPostgres(
+  salonId: string,
+  actor: PgActorContext
+): Promise<PgSalonStylistRecord[]> {
+  assertOwnerOrFounderActor(
+    actor,
+    salonId,
+    'listActiveSalonStylistRecordsInPostgres'
+  );
+
+  const pool = getPgPool();
+  if (!pool) {
+    throw new Error('PostgreSQL is not configured');
+  }
+
+  return withPgTransaction(actor, async (client) => {
+    const result = await client.query<PgSalonStylistRecord>(
+      `SELECT id::text AS id, name
+         FROM stylists
+        WHERE salon_id = $1
+          AND active = TRUE
+        ORDER BY created_at ASC`,
+      [salonId]
+    );
+
+    return result.rows;
   });
 }
 
@@ -2887,12 +2955,27 @@ export async function completeAppointmentAndRecordVisitInPostgres(
 export async function listSalonBookingsFromPostgres(
   salonId: string,
   actor: PgActorContext
-): Promise<{ bookings: PgBookingRecord[]; auditLog: PgBookingAuditRow[] } | null> {
+): Promise<{
+  bookings: PgBookingRecord[];
+  auditLog: PgBookingAuditRow[];
+  timezoneIana: string;
+} | null> {
   assertOwnerOrFounderActor(actor, salonId, 'listSalonBookings');
   const pool = getPgPool();
   if (!pool) return null;
 
   return await withPgTransaction(actor, async (client) => {
+        const salonRes = await client.query<{ timezone_iana: string | null }>(
+      `SELECT timezone_iana
+       FROM salons
+       WHERE id = $1
+       LIMIT 1`,
+      [salonId]
+    );
+
+    if (salonRes.rows.length === 0) return null;
+
+    const timezoneIana = salonRes.rows[0].timezone_iana || 'Asia/Karachi';
     const bkRes = await client.query<RawJoinedBookingRow>(
       `${JOINED_BOOKING_SELECT}
        WHERE b.salon_id = $1
@@ -2917,20 +3000,85 @@ export async function listSalonBookingsFromPostgres(
       [salonId]
     );
 
+   return {
+  bookings: bkRes.rows.map(mapRawBookingRow),
+  auditLog: auditRes.rows.map((r) => ({
+    id: r.id,
+    salonId: r.salon_id,
+    bookingId: r.booking_id,
+    actorType: r.actor_type,
+    action: r.action,
+    note:
+      typeof r.new_state?.summary === 'string'
+        ? r.new_state.summary
+        : `${r.action} (${r.actor_type})`,
+    createdAt: toIsoString(r.created_at),
+  })),
+  timezoneIana,
+};
+  });
+}
+
+export async function listSalonBookingHistoryFromPostgres(
+  salonId: string,
+  actor: PgActorContext,
+  cursor?: { startsAtIso: string; id: string }
+): Promise<{
+  bookings: PgBookingRecord[];
+  timezoneIana: string;
+  hasMore: boolean;
+  nextCursor: { startsAtIso: string; id: string } | null;
+} | null> {
+  assertOwnerOrFounderActor(actor, salonId, 'listSalonBookingHistory');
+
+  const pool = getPgPool();
+  if (!pool) return null;
+
+  return await withPgTransaction(actor, async (client) => {
+    const salonRes = await client.query<{ timezone_iana: string | null }>(
+      `SELECT timezone_iana
+       FROM salons
+       WHERE id = $1
+       LIMIT 1`,
+      [salonId]
+    );
+
+    if (salonRes.rows.length === 0) return null;
+
+    const timezoneIana = salonRes.rows[0].timezone_iana || 'Asia/Karachi';
+
+    const query = cursor
+      ? await client.query<RawJoinedBookingRow>(
+          `${JOINED_BOOKING_SELECT}
+           WHERE b.salon_id = $1
+             AND (b.starts_at, b.id::text) < ($2::timestamptz, $3::text)
+           ORDER BY b.starts_at DESC, b.id DESC
+           LIMIT 51`,
+          [salonId, cursor.startsAtIso, cursor.id]
+        )
+      : await client.query<RawJoinedBookingRow>(
+          `${JOINED_BOOKING_SELECT}
+           WHERE b.salon_id = $1
+           ORDER BY b.starts_at DESC, b.id DESC
+           LIMIT 51`,
+          [salonId]
+        );
+
+    const hasMore = query.rows.length > 50;
+    const pageRows = query.rows.slice(0, 50);
+    const lastRow = pageRows[pageRows.length - 1];
+
     return {
-      bookings: bkRes.rows.map(mapRawBookingRow),
-      auditLog: auditRes.rows.map((r) => ({
-        id: r.id,
-        salonId: r.salon_id,
-        bookingId: r.booking_id,
-        actorType: r.actor_type,
-        action: r.action,
-        note:
-          typeof r.new_state?.summary === 'string'
-            ? r.new_state.summary
-            : `${r.action} (${r.actor_type})`,
-        createdAt: toIsoString(r.created_at),
-      })),
+      bookings: pageRows.map(mapRawBookingRow),
+      timezoneIana,
+      hasMore,
+      nextCursor:
+        hasMore && lastRow
+          ? {
+              startsAtIso: toIsoString(lastRow.starts_at),
+              id: lastRow.id,
+            }
+          : null,
     };
   });
 }
@@ -3557,6 +3705,156 @@ export async function recordReviewResponseInPostgres(params: {
   return result ?? { ok: false, statusCode: 404, error: 'Salon not found.' };
 }
 
+export type PgStylistPerformancePeriod = 'MONTHLY' | 'YEARLY' | 'LIFETIME';
+
+export interface PgStylistPerformance {
+  completedCount: number;
+  revenue: number;
+  uniqueCustomers: number;
+  repeatCustomers: number;
+  repeatRate: number | null;
+  topServices: Array<{
+    name: string;
+    count: number;
+  }>;
+}
+
+export async function getStylistPerformanceFromPostgres(
+  salonId: string,
+  actor: PgActorContext,
+  period: PgStylistPerformancePeriod,
+  stylistId?: string | null
+): Promise<PgStylistPerformance | null> {
+  assertOwnerOrFounderActor(actor, salonId, 'getStylistPerformance');
+
+  if (!getPgPool()) return null;
+
+  if (!['MONTHLY', 'YEARLY', 'LIFETIME'].includes(period)) {
+    throw new PgContextError('INVALID_CONTEXT', 'Invalid stylist performance period.');
+  }
+
+  const selectedStylistId = stylistId?.trim() || null;
+
+  return await withPgTransaction(actor, async (client) => {
+    const salonRes = await client.query<{ timezone_iana: string | null }>(
+      `SELECT timezone_iana
+       FROM salons
+       WHERE id = $1
+       LIMIT 1`,
+      [salonId]
+    );
+
+    if (salonRes.rows.length === 0) return null;
+
+    const timezone = salonRes.rows[0].timezone_iana || 'Asia/Karachi';
+
+    const completedCte = `
+      WITH period_context AS (
+        SELECT
+          $4::text AS timezone_name,
+          CASE
+            WHEN $2::text = 'MONTHLY'
+              THEN date_trunc('month', NOW() AT TIME ZONE $4::text)
+            WHEN $2::text = 'YEARLY'
+              THEN date_trunc('year', NOW() AT TIME ZONE $4::text)
+            ELSE NULL
+          END AS local_period_start
+      ),
+      completed AS (
+        SELECT
+          b.id,
+          b.client_id,
+          b.stylist_id,
+          b.total_price,
+          b.services_snapshot
+        FROM bookings b
+        CROSS JOIN period_context p
+        WHERE b.salon_id = $1
+          AND b.status = 'COMPLETED'
+          AND COALESCE(b.completed_at, b.starts_at) <= NOW()
+          AND (
+            $2::text = 'LIFETIME'
+            OR COALESCE(b.completed_at, b.starts_at)
+              >= (p.local_period_start AT TIME ZONE p.timezone_name)
+          )
+          AND (
+            $3::text IS NULL
+            OR b.stylist_id::text = $3::text
+          )
+      )
+    `;
+
+    const summaryRes = await client.query<{
+      completed_count: string;
+      revenue: string;
+      unique_customers: string;
+      repeat_customers: string;
+    }>(
+      `${completedCte}
+       SELECT
+         COUNT(*)::text AS completed_count,
+         COALESCE(SUM(total_price), 0)::text AS revenue,
+         COUNT(DISTINCT client_id)::text AS unique_customers,
+         (
+           SELECT COUNT(*)::text
+           FROM (
+             SELECT client_id
+             FROM completed
+             WHERE client_id IS NOT NULL
+             GROUP BY client_id
+             HAVING COUNT(*) > 1
+           ) repeat_clients
+         ) AS repeat_customers
+       FROM completed`,
+      [salonId, period, selectedStylistId, timezone]
+    );
+
+    const servicesRes = await client.query<{
+      name: string;
+      service_count: string;
+    }>(
+      `${completedCte}
+       SELECT
+         BTRIM(service_item.value ->> 'name') AS name,
+         COUNT(*)::text AS service_count
+       FROM completed b
+       CROSS JOIN LATERAL jsonb_array_elements(
+         CASE
+           WHEN jsonb_typeof(b.services_snapshot) = 'array'
+             THEN b.services_snapshot
+           ELSE '[]'::jsonb
+         END
+       ) AS service_item(value)
+       WHERE NULLIF(BTRIM(service_item.value ->> 'name'), '') IS NOT NULL
+       GROUP BY BTRIM(service_item.value ->> 'name')
+       ORDER BY COUNT(*) DESC, name ASC
+       LIMIT 3`,
+      [salonId, period, selectedStylistId, timezone]
+    );
+
+    const summary = summaryRes.rows[0];
+
+    const completedCount = Number(summary?.completed_count || 0);
+    const revenue = Number(summary?.revenue || 0);
+    const uniqueCustomers = Number(summary?.unique_customers || 0);
+    const repeatCustomers = Number(summary?.repeat_customers || 0);
+
+    return {
+      completedCount,
+      revenue,
+      uniqueCustomers,
+      repeatCustomers,
+      repeatRate:
+        uniqueCustomers > 0
+          ? Math.round((repeatCustomers / uniqueCustomers) * 100)
+          : null,
+      topServices: servicesRes.rows.map((row) => ({
+        name: row.name,
+        count: Number(row.service_count),
+      })),
+    };
+  });
+}
 /** Owner view: private ratings and comments, newest first, plus the average over everything rated. */
 export async function listReviewFeedbackFromPostgres(
   salonId: string,
@@ -3613,7 +3911,7 @@ export interface PgStylistPerformanceRow {
   averageRating:number|null; repeatCustomerRate:number|null;
   topServices:Array<{name:string;count:number;percentage:number}>;
 }
-export async function getStylistPerformanceFromPostgres(salonId:string,actor:PgActorContext):Promise<PgStylistPerformanceRow[]|null>{
+export async function getAllStylistPerformanceFromPostgres(salonId:string,actor:PgActorContext):Promise<PgStylistPerformanceRow[]|null>{
   assertOwnerOrFounderActor(actor,salonId,'getStylistPerformance'); if(!getPgPool())return null;
   return withPgTransaction(actor,async(client)=>{
     const result=await client.query<any>(`WITH completed AS (
@@ -3659,6 +3957,12 @@ export async function upsertStylistBlockInPostgres(
   ctx: { role: 'SALON_OWNER' | 'FOUNDER'; salonId: string; userId?: string },
   input: UpsertStylistBlockInput
 ): Promise<{ id: string }> {
+  if (!REVIEW_UUID_RE.test(input.stylistId)) {
+    throw new Error('Invalid stylistId UUID');
+  }
+  if (input.id && !REVIEW_UUID_RE.test(input.id)) {
+    throw new Error('Invalid block id UUID');
+  }
   return withPgTransaction(
     {
       role: ctx.role,
@@ -3716,6 +4020,9 @@ export async function deleteStylistBlockInPostgres(
   salonId: string,
   blockId: string
 ): Promise<boolean> {
+  if (!REVIEW_UUID_RE.test(blockId)) {
+    return false;
+  }
   return withPgTransaction(
     {
       role: ctx.role,
@@ -3752,6 +4059,9 @@ export async function insertWalkInQueueInPostgres(
   queuePosition: number;
   createdAt: string;
 }> {
+  if (input.preferredStylistId && !REVIEW_UUID_RE.test(input.preferredStylistId)) {
+    throw new Error('Invalid preferredStylistId UUID');
+  }
   return withPgTransaction(
     {
       role: ctx.role,
@@ -3813,6 +4123,9 @@ export async function updateWalkInQueueStatusInPostgres(
   itemId: string,
   status: 'WAITING' | 'IN_CHAIR' | 'COMPLETED' | 'LEFT'
 ): Promise<boolean> {
+  if (!REVIEW_UUID_RE.test(itemId)) {
+    return false;
+  }
   return withPgTransaction(
     {
       role: ctx.role,
@@ -3831,9 +4144,11 @@ export async function updateWalkInQueueStatusInPostgres(
   );
 }
 
+
 /**
- * Finds a stylist's UUID by exact name (ignoring case and extra spaces).
- * Inactive stylists are included so an old name never looks "missing".
+ * Finds an active stylist's UUID by name.
+ * Inactive stylists remain in the database for historical bookings,
+ * but cannot receive new chair locks, leave assignments or walk-ins.
  */
 export async function findStylistIdByNameInPostgres(
   ctx: { role: 'SALON_OWNER' | 'FOUNDER'; salonId: string; userId?: string },
@@ -3842,6 +4157,7 @@ export async function findStylistIdByNameInPostgres(
 ): Promise<string | null> {
   const wanted = normalizeStylistName(stylistName);
   if (!wanted) return null;
+
   return withPgTransaction(
     {
       role: ctx.role,
@@ -3850,10 +4166,16 @@ export async function findStylistIdByNameInPostgres(
     },
     async (client) => {
       const res = await client.query<{ id: string; name: string }>(
-        `SELECT id, name FROM stylists WHERE salon_id = $1`,
+        `SELECT id, name
+         FROM stylists
+         WHERE salon_id = $1 AND active = TRUE`,
         [salonId]
       );
-      const hit = res.rows.find((r) => normalizeStylistName(r.name) === wanted);
+
+      const hit = res.rows.find(
+        (row) => normalizeStylistName(row.name) === wanted
+      );
+
       return hit ? hit.id : null;
     }
   );

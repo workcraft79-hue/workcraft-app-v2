@@ -47,6 +47,7 @@ interface DbSalon {
   public_whatsapp_phone: string | null;
   whatsapp_phone: string;
   timezone_offset_hours: number;
+  timezone_iana?: string | null;
   currency_symbol: string;
   default_lang: string;
   address: string;
@@ -428,6 +429,20 @@ function createStatefulMockPgPool(initial?: Partial<DbStateSnapshot>) {
         const salonId = String(params[0]);
         const found = state.salons.find((s) => s.id === salonId && canSeeSalonRow(s.id, 'salons'));
         return found ? { rows: [found], rowCount: 1 } : { rows: [], rowCount: 0 };
+      }
+
+      if (sql.startsWith('SELECT timezone_iana FROM salons WHERE id = $1')) {
+        const salonId = String(params[0]);
+        const found = state.salons.find(
+          (s) => s.id === salonId && canSeeSalonRow(s.id, 'salons')
+        );
+
+        return found
+          ? {
+              rows: [{ timezone_iana: found.timezone_iana ?? 'Asia/Karachi' }],
+              rowCount: 1,
+            }
+          : { rows: [], rowCount: 0 };
       }
 
       if (sql.includes('FROM salons WHERE public_code = $1')) {

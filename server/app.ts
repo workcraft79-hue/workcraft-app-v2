@@ -112,13 +112,18 @@ import {
   derivePgActorFromAuthUser,
   getPendingReviewFromPostgres,
   getStylistPerformanceFromPostgres,
+  getAllStylistPerformanceFromPostgres,
+  type PgStylistPerformancePeriod,
   isPostgresConfigured,
   listReviewFeedbackFromPostgres,
   listSalonBookingsFromPostgres,
+  listSalonBookingHistoryFromPostgres,
   recordReviewResponseInPostgres,
   syncSalonServicesInPostgres,
   type ReviewAction,
   syncSalonStylistsInPostgres,
+  listActiveSalonStylistsInPostgres,
+  listActiveSalonStylistRecordsInPostgres,
 } from './postgresRepo.js';
 import {
   resolveTargetLocale,
@@ -1616,7 +1621,7 @@ export function createApiApp(port = 3000): express.Express {
   app.get('/api/salons/:salonId/stylist-performance',requireAuth,requireSalonTenantAccess(false),async(req:AuthenticatedRequest,res)=>{
     try{
       const salonId=req.params.salonId,actor=derivePgActorFromAuthUser(req.authUser!,{targetSalonId:salonId});
-      const metrics=await getStylistPerformanceFromPostgres(salonId,actor);
+     const metrics=await getAllStylistPerformanceFromPostgres(salonId,actor);
       if(!metrics)return res.status(503).json({ok:false,error:'Performance database is unavailable.'});
       return res.json({ok:true,scope:'LIFETIME',metrics});
     }catch(err){if(err instanceof PgContextError)return res.status(403).json({ok:false,error:err.message});console.error('Failed to load stylist performance:',err);return res.status(500).json({ok:false,error:'Failed to load stylist performance.'});}
@@ -1636,13 +1641,87 @@ export function createApiApp(port = 3000): express.Express {
         if (!data) {
           return res.status(503).json({ ok: false, error: 'Booking database is unavailable.' });
         }
-        return res.json({ ok: true, bookings: data.bookings, auditLog: data.auditLog });
+       return res.json({
+  ok: true,
+  bookings: data.bookings,
+  auditLog: data.auditLog,
+  timezoneIana: data.timezoneIana,
+});
       } catch (err) {
         if (err instanceof PgContextError) {
           return res.status(403).json({ ok: false, error: err.message });
         }
         console.error('Failed to list salon bookings:', err);
         return res.status(500).json({ ok: false, error: 'Failed to load bookings.' });
+      }
+    }
+  );
+
+    // Read-only, paginated appointment history for the salon owner.
+  app.get(
+    '/api/salons/:salonId/booking-history',
+    requireAuth,
+    requireSalonTenantAccess(false),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const { salonId } = req.params;
+        const actor = derivePgActorFromAuthUser(req.authUser!, {
+          targetSalonId: salonId,
+        });
+
+        const cursorStartsAt =
+          typeof req.query.cursorStartsAt === 'string'
+            ? req.query.cursorStartsAt
+            : undefined;
+
+        const cursorId =
+          typeof req.query.cursorId === 'string'
+            ? req.query.cursorId
+            : undefined;
+
+        if (
+          (cursorStartsAt && !cursorId) ||
+          (!cursorStartsAt && cursorId) ||
+          (cursorStartsAt && Number.isNaN(Date.parse(cursorStartsAt)))
+        ) {
+          return res.status(400).json({
+            ok: false,
+            error: 'Invalid history pagination cursor.',
+          });
+        }
+
+        const data = await listSalonBookingHistoryFromPostgres(
+          salonId,
+          actor,
+          cursorStartsAt && cursorId
+            ? { startsAtIso: cursorStartsAt, id: cursorId }
+            : undefined
+        );
+
+        if (!data) {
+          return res.status(503).json({
+            ok: false,
+            error: 'Appointment history database is unavailable.',
+          });
+        }
+
+        return res.json({
+          ok: true,
+          bookings: data.bookings,
+          timezoneIana: data.timezoneIana,
+          hasMore: data.hasMore,
+          nextCursor: data.nextCursor,
+        });
+      } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ ok: false, error: err.message });
+        }
+
+        console.error('Failed to list salon appointment history:', err);
+        return res.status(500).json({
+          ok: false,
+          error: 'Failed to load appointment history.',
+        });
       }
     }
   );
@@ -2210,6 +2289,7 @@ export function createApiApp(port = 3000): express.Express {
     }
   });
 
+  // Owner view: private customer review feedback.
   app.get(
     '/api/salons/:salonId/review-feedback',
     requireAuth,
@@ -2217,18 +2297,94 @@ export function createApiApp(port = 3000): express.Express {
     async (req: AuthenticatedRequest, res) => {
       try {
         const { salonId } = req.params;
-        const actor = derivePgActorFromAuthUser(req.authUser!, { targetSalonId: salonId });
-        const data = await listReviewFeedbackFromPostgres(salonId, actor);
+
+        const actor = derivePgActorFromAuthUser(
+          req.authUser!,
+          { targetSalonId: salonId }
+        );
+
+        const data = await listReviewFeedbackFromPostgres(
+          salonId,
+          actor
+        );
+
         if (!data) {
-          return res.status(503).json({ ok: false, error: 'Feedback database is unavailable.' });
+          return res.status(503).json({
+            ok: false,
+            error: 'Feedback database is unavailable.',
+          });
         }
+
+        return res.json({ ok: true, ...data });
+      } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({
+            ok: false,
+            error: err.message,
+          });
+        }
+
+        console.error('Failed to list review feedback:', err);
+
+        return res.status(500).json({
+          ok: false,
+          error: 'Failed to load feedback.',
+        });
+      }
+    }
+  );
+
+    app.get(
+    '/api/salons/:salonId/stylist-performance',
+    requireAuth,
+    requireSalonTenantAccess(false),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const { salonId } = req.params;
+        const periodValue = String(req.query.period || 'MONTHLY').toUpperCase();
+
+        if (!['MONTHLY', 'YEARLY', 'LIFETIME'].includes(periodValue)) {
+          return res.status(400).json({
+            ok: false,
+            error: 'Invalid performance period.',
+          });
+        }
+
+        const period = periodValue as PgStylistPerformancePeriod;
+        const stylistId =
+          typeof req.query.stylistId === 'string'
+            ? req.query.stylistId
+            : null;
+
+        const actor = derivePgActorFromAuthUser(req.authUser!, {
+          targetSalonId: salonId,
+        });
+
+        const data = await getStylistPerformanceFromPostgres(
+          salonId,
+          actor,
+          period,
+          stylistId
+        );
+
+        if (!data) {
+          return res.status(503).json({
+            ok: false,
+            error: 'Stylist performance database is unavailable or the salon was not found.',
+          });
+        }
+
         return res.json({ ok: true, ...data });
       } catch (err) {
         if (err instanceof PgContextError) {
           return res.status(403).json({ ok: false, error: err.message });
         }
-        console.error('Failed to list review feedback:', err);
-        return res.status(500).json({ ok: false, error: 'Failed to load feedback.' });
+
+        console.error('Failed to load stylist performance:', err);
+        return res.status(500).json({
+          ok: false,
+          error: 'Failed to load stylist performance.',
+        });
       }
     }
   );
@@ -2777,6 +2933,38 @@ export function createApiApp(port = 3000): express.Express {
     }
   );
 
+  
+app.get(
+  '/api/salons/:salonId/barbers',
+  requireAuth,
+  requireSalonTenantAccess(false),
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const { salonId } = req.params;
+
+      const actor = derivePgActorFromAuthUser(
+        req.authUser!,
+        { targetSalonId: salonId }
+      );
+
+      const [barbers, stylists] = await Promise.all([
+        listActiveSalonStylistsInPostgres(salonId, actor),
+        listActiveSalonStylistRecordsInPostgres(salonId, actor),
+      ]);
+
+      return res.json({ barbers, stylists });
+    } catch (err) {
+      if (err instanceof PgContextError) {
+        return res.status(403).json({ error: err.message });
+      }
+
+      console.error('Load barbers error:', err);
+      return res.status(500).json({
+        error: 'Failed to load barbers.'
+      });
+    }
+  }
+);
   app.put(
     '/api/salons/:salonId/barbers',
     requireAuth,
@@ -2821,12 +3009,14 @@ export function createApiApp(port = 3000): express.Express {
         if (err instanceof PgContextError) {
           return res.status(403).json({ error: err.message });
         }
-        console.error('Sync barbers error:', err);
-        return res.status(500).json({ error: 'Failed to sync barbers.' });
+
+        console.error('Save barbers error:', err);
+        return res.status(500).json({
+          error: 'Failed to save salon staff.',
+        });
       }
     }
   );
-
   app.post(
     '/api/salons/:salonId/counter-sleep',
     requireAuth,

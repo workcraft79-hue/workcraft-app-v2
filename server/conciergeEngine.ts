@@ -52,8 +52,12 @@ import {
   type PgClientVisitRecord,
   type PgPublicSalonConfigSnapshot,
   type PostgresSalonLookupRow,
+
   type SlotResolverFn,
   cancelBookingByAccessTokenInPostgres,
+  deleteStylistBlockInPostgres,
+  findStylistIdByNameInPostgres,
+  insertWalkInQueueInPostgres,
   completeAppointmentAndRecordVisitInPostgres,
   createPublicFlowSalonActor,
   fetchAvailabilitySnapshotFromPostgres,
@@ -69,13 +73,11 @@ import {
   rescheduleBookingByOwnerInPostgres,
   syncSalonServicesInPostgres,
   updateBookingStatusInPostgres,
-  upsertPublicClientProfileInPostgres,
-  validatePgActorContext,
-  deleteStylistBlockInPostgres,
-  findStylistIdByNameInPostgres,
-  insertWalkInQueueInPostgres,
   updateWalkInQueueStatusInPostgres,
   upsertStylistBlockInPostgres,
+  upsertPublicClientProfileInPostgres,
+  validatePgActorContext,
+
 } from './postgresRepo.js';
 
 export class BookingLifecycleError extends Error {
@@ -1572,7 +1574,7 @@ function appendLog(
 
 function getSalonBarbers(salonId: string): string[] {
   const store = ensureStoreLoaded();
-  if (!store.barbersBySalon[salonId] || store.barbersBySalon[salonId].length === 0) {
+  if (!store.barbersBySalon[salonId]) {
     store.barbersBySalon[salonId] = [...DEFAULT_SALON_BARBERS];
   }
   return store.barbersBySalon[salonId];
@@ -1585,10 +1587,9 @@ export function syncSalonBarbers(salonId: string, barbers: string[]): SalonConci
     .map((b) => sanitizePlainText(b, 60))
     .filter(Boolean)
     .slice(0, 30);
-  if (cleaned.length > 0) {
-    store.barbersBySalon[salonId] = cleaned;
-    persistStore();
-  }
+  // An empty list is intentional: the owner has removed all active barbers.
+  store.barbersBySalon[salonId] = cleaned;
+  persistStore();
   return getSalonConciergeState(salonId);
 }
 
@@ -1637,17 +1638,39 @@ async function syncPiece3Postgres<T>(
     }
     return null;
   }
-  if (!actor || (actor.role !== 'SALON_OWNER' && actor.role !== 'FOUNDER')) {
+
+  if (!actor) {
     throw new BookingLifecycleError(
       403,
-      'Only the salon owner or founder can change chair locks, leaves and the walk-in queue.'
+      'Chair locks, leaves and the walk-in queue require an authenticated salon owner or founder.'
     );
   }
+
+  const normalized = validatePgActorContext(actor);
+
+  if (normalized.role !== 'SALON_OWNER' && normalized.role !== 'FOUNDER') {
+    throw new PgContextError(
+      'PRIVILEGE_ESCALATION',
+      'Only salon owners or founders can change chair locks, leaves and the walk-in queue.'
+    );
+  }
+
+  if (
+    normalized.role === 'SALON_OWNER' &&
+    normalized.salonId !== salonId
+  ) {
+    throw new PgContextError(
+      'FORBIDDEN_TENANT',
+      'Salon owners cannot modify another salon.'
+    );
+  }
+
   const value = await write({
-    role: actor.role,
+    role: normalized.role,
     salonId,
-    userId: actor.userId ?? undefined,
+    userId: normalized.userId,
   });
+
   return { value };
 }
 
@@ -1680,32 +1703,65 @@ export async function addChairLock(
   const store = ensureStoreLoaded();
   const settings = ensureSalonExists(salonId);
   const cleanBarber = sanitizePlainText(input.barberName, 60) || 'Master Barber';
-  const cleanChair = input.chairLabel ? sanitizePlainText(input.chairLabel, 30) : undefined;
+  const cleanChair = input.chairLabel
+    ? sanitizePlainText(input.chairLabel, 30)
+    : undefined;
   const cleanStart = sanitizePlainText(input.startTimeSlot, 20) || 'Now';
   const cleanEnd = sanitizePlainText(input.endTimeSlot, 20) || 'Later';
-  const cleanTranscript = input.transcript ? sanitizePlainText(input.transcript, 300) : undefined;
+  const cleanTranscript = input.transcript
+    ? sanitizePlainText(input.transcript, 300)
+    : undefined;
   const durationMins = clampInteger(input.durationMins, 5, 480, 30);
   const startMinutes = clampInteger(input.startMinutes, 0, 1440, 0);
-  const endMinutes = clampInteger(input.endMinutes, 0, 1920, startMinutes + durationMins);
+  const endMinutes = clampInteger(
+    input.endMinutes,
+    0,
+    1920,
+    startMinutes + durationMins
+  );
 
-  // Save in PostgreSQL first. If this fails nothing is changed locally.
+  // PostgreSQL must succeed before changing local state.
   const pgBlock = await syncPiece3Postgres(salonId, actor, async (ctx) => {
-    const stylistId = await findStylistIdByNameInPostgres(ctx, salonId, cleanBarber);
+    const stylistId = await findStylistIdByNameInPostgres(
+      ctx,
+      salonId,
+      cleanBarber
+    );
+
     if (!stylistId) {
       throw new BookingLifecycleError(
         400,
-        `Stylist "${cleanBarber}" is not in this salon's stylist list, so the chair lock cannot block them.`
+        `Stylist "${cleanBarber}" is not in this salon's active stylist list.`
       );
     }
-    const todayLocal = getSalonLocalDateParts(settings.timezoneOffsetHours).dateStr;
-    const endMin = endMinutes > startMinutes ? endMinutes : startMinutes + durationMins;
+
+    const todayLocal = getSalonLocalDateParts(
+      settings.timezoneOffsetHours
+    ).dateStr;
+
+    const endMin =
+      endMinutes > startMinutes
+        ? endMinutes
+        : startMinutes + durationMins;
+
     return upsertStylistBlockInPostgres(ctx, {
       salonId,
       stylistId,
       lockType: 'CHAIR_LOCK',
-      startsAtIso: salonLocalMinutesToUtcIso(todayLocal, startMinutes, settings.timezoneOffsetHours),
-      endsAtIso: salonLocalMinutesToUtcIso(todayLocal, endMin, settings.timezoneOffsetHours),
-      reason: input.source === 'VOICE' ? 'Walk-In (voice lock)' : 'Walk-In (chair busy)',
+      startsAtIso: salonLocalMinutesToUtcIso(
+        todayLocal,
+        startMinutes,
+        settings.timezoneOffsetHours
+      ),
+      endsAtIso: salonLocalMinutesToUtcIso(
+        todayLocal,
+        endMin,
+        settings.timezoneOffsetHours
+      ),
+      reason:
+        input.source === 'VOICE'
+          ? 'Walk-In (voice lock)'
+          : 'Walk-In (chair busy)',
     });
   });
 
@@ -1714,10 +1770,12 @@ export async function addChairLock(
       .map((b) => sanitizePlainText(b, 60))
       .filter(Boolean)
       .slice(0, 30);
+
     if (cleanBarbers.length > 0) {
       store.barbersBySalon[salonId] = cleanBarbers;
     }
   }
+
   const lock: ChairLock = {
     id: pgBlock
       ? pgBlock.value.id
@@ -1734,6 +1792,7 @@ export async function addChairLock(
     transcript: cleanTranscript,
     createdAt: new Date().toISOString(),
   };
+
   store.chairLocks.unshift(lock);
 
   const nowMs = Date.now();
@@ -1761,9 +1820,14 @@ export async function addChairLock(
     ratingComment: null,
     reviewRoutedStatus: 'PENDING',
   };
+
   store.appointments.unshift(lockAppt);
   persistStore();
-  return { lock, state: getSalonConciergeState(salonId) };
+
+  return {
+    lock,
+    state: getSalonConciergeState(salonId),
+  };
 }
 
 export async function removeChairLock(
@@ -1779,8 +1843,9 @@ export async function removeChairLock(
   }
   const store = ensureStoreLoaded();
   store.chairLocks = store.chairLocks.filter(
-    (l) => !(l.salonId === salonId && l.id === lockId)
+    (lock) => !(lock.salonId === salonId && lock.id === lockId)
   );
+
   persistStore();
   return getSalonConciergeState(salonId);
 }
@@ -2244,36 +2309,43 @@ export async function addWalkInQueueItem(
   const store = ensureStoreLoaded();
   ensureSalonExists(salonId);
   const barbers = getSalonBarbers(salonId);
-  const item: WalkInQueueItem = {
-    id: `wq-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 4)}`,
-    salonId,
-    clientName: sanitizePlainText(input.clientName, 80) || 'Walk-In Guest',
-    phone: sanitizePhone(input.phone || '') || '',
-    service: sanitizePlainText(input.service, 100) || 'Express Service',
-    assignedStaff: sanitizePlainText(input.assignedStaff, 60) || barbers[0] || 'Next Available',
-    etaMinutes: clampInteger(input.etaMinutes ?? 15, 5, 180, 15),
-    status: 'WAITING',
-    createdAt: new Date().toISOString(),
-  };
+  const clientName = sanitizePlainText(input.clientName, 80) || 'Walk-In Guest';
+  const phone = sanitizePhone(input.phone || '') || '';
+  const service = sanitizePlainText(input.service, 100) || 'Express Service';
+  const assignedStaff = sanitizePlainText(input.assignedStaff, 60) || barbers[0] || 'Next Available';
+  const etaMinutes = clampInteger(input.etaMinutes ?? 15, 5, 180, 15);
 
-  const pgRow = await syncPiece3Postgres(salonId, actor, async (ctx) => {
-    const wantedStaff = sanitizePlainText(input.assignedStaff, 60);
-    const preferredStylistId = wantedStaff
-      ? await findStylistIdByNameInPostgres(ctx, salonId, wantedStaff)
-      : null;
+  // PostgreSQL must succeed before changing local state.
+  const pgResult = await syncPiece3Postgres(salonId, actor, async (ctx) => {
+    let preferredStylistId: string | null = null;
+    if (assignedStaff && assignedStaff !== 'Next Available') {
+      preferredStylistId = await findStylistIdByNameInPostgres(ctx, salonId, assignedStaff);
+    }
     return insertWalkInQueueInPostgres(ctx, {
       salonId,
-      clientName: item.clientName,
-      clientPhone: item.phone,
-      serviceName: item.service,
+      clientName,
+      clientPhone: phone,
+      serviceName: service,
       preferredStylistId,
       status: 'WAITING',
     });
   });
-  if (pgRow) {
-    item.id = pgRow.value.id;
-    item.createdAt = pgRow.value.createdAt;
-  }
+
+  const item: WalkInQueueItem = {
+    id: pgResult ? pgResult.value.id : `wq-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 4)}`,
+    salonId,
+    clientName,
+    phone,
+    service,
+    assignedStaff,
+    etaMinutes,
+    status: pgResult
+  ? pgResult.value.status === 'IN_CHAIR'
+    ? 'SEATED'
+    : 'WAITING'
+  : 'WAITING',
+    createdAt: pgResult ? pgResult.value.createdAt : new Date().toISOString(),
+  };
 
   store.walkInQueue.unshift(item);
   store.walkInQueue = store.walkInQueue.slice(0, 60);
@@ -2583,7 +2655,12 @@ export async function addStylistLeave(
     reason: cleanReason,
     createdAt: new Date().toISOString(),
   };
-  store.stylistLeaves = [lv, ...(store.stylistLeaves || [])].slice(0, 200);
+
+  store.stylistLeaves = [
+  lv,
+  ...(store.stylistLeaves || []),
+].slice(0, 200);
+
   persistStore(salonId);
   return getSalonConciergeState(salonId);
 }
@@ -2593,15 +2670,23 @@ export async function removeStylistLeave(
   leaveId: string,
   actor?: PgActorContext
 ): Promise<SalonConciergeStateResponse> {
-  if (isPiece3Uuid(leaveId)) {
-    await syncPiece3Postgres(salonId, actor, (ctx) =>
-      deleteStylistBlockInPostgres(ctx, salonId, leaveId)
+  const store = ensureStoreLoaded();
+
+  // PostgreSQL must succeed before local state is changed.
+  if (PIECE3_UUID_RE.test(leaveId)) {
+    await syncPiece3Postgres(
+      salonId,
+      actor,
+      async (ctx) =>
+        deleteStylistBlockInPostgres(ctx, salonId, leaveId)
     );
   }
-  const store = ensureStoreLoaded();
+
   store.stylistLeaves = (store.stylistLeaves || []).filter(
-    (lv) => !(lv.salonId === salonId && lv.id === leaveId)
+    (leave) =>
+      !(leave.salonId === salonId && leave.id === leaveId)
   );
+
   persistStore(salonId);
   return getSalonConciergeState(salonId);
 }
@@ -3146,6 +3231,7 @@ export async function updateAppointmentStatus(
     return { ok: false, statusCode: 409, error: 'No-show appointments cannot transition.' };
   }
   appt.status = nextStatus;
+
   if (nextStatus === 'CANCELED') {
     appt.canceled = true;
     store.chairLocks = store.chairLocks.filter((l) => !(l.salonId === salonId && l.id === bookingId));
@@ -3159,7 +3245,7 @@ export async function updateAppointmentStatus(
         .filter((item) => item.salonId === salonId && item.clientId === appt.clientId && item.id !== bookingId && item.status === 'COMPLETED' && item.completedAt)
         .map((item) => item.completedAt as string)
         .sort((a, b) => new Date(b).getTime() - new Date(a).getTime());
-      client.lastCompletedVisitAt = previousCompletedVisits[0] || undefined;
+      client.lastCompletedVisitAt = previousCompletedVisits[0] || null;
     }
     store.chairLocks = store.chairLocks.filter((l) => !(l.salonId === salonId && l.id === bookingId));
     appendBookingAudit(salonId, bookingId, 'OWNER', 'NO_SHOW', 'Corrected automatically completed appointment to not visited (booking history and quota retained; visit count reversed).');

@@ -1,8 +1,8 @@
 // server/app.ts
-import crypto5 from "crypto";
+import crypto6 from "crypto";
 import fs5 from "fs";
 import express from "express";
-import { GoogleGenAI as GoogleGenAI2, Type as Type2 } from "@google/genai";
+import { GoogleGenAI as GoogleGenAI3, Type as Type3 } from "@google/genai";
 import QRCode from "qrcode";
 
 // server/conciergeEngine.ts
@@ -93,18 +93,211 @@ async function dispatchFounderAlertWebhook(payload) {
   }
 }
 
-// server/postgresRepo.ts
-import crypto from "crypto";
-import { Pool } from "pg";
+// server/serviceTranslation.ts
+import { GoogleGenAI, Type } from "@google/genai";
+var SERVICE_TRANSLATION_TIMEOUT_MS = 6e3;
+var ARABIC_SCRIPT = /[\u0600-\u06FF]/;
+var LATIN_LETTER = /[A-Za-z]/;
+function isLatinServiceName(name) {
+  return LATIN_LETTER.test(name) && !ARABIC_SCRIPT.test(name);
+}
+function isValidServiceTranslation(t) {
+  return !!t && typeof t.ur === "string" && ARABIC_SCRIPT.test(t.ur) && !LATIN_LETTER.test(t.ur) && typeof t.ar === "string" && ARABIC_SCRIPT.test(t.ar) && !LATIN_LETTER.test(t.ar) && typeof t.roman_ur === "string" && LATIN_LETTER.test(t.roman_ur) && !ARABIC_SCRIPT.test(t.roman_ur);
+}
+async function attachServiceTranslations(services, previous, options) {
+  const need = [];
+  for (const svc of services) {
+    const name = (svc.name || "").trim();
+    if (!name) continue;
+    const prev = previous.find(
+      (p) => svc.id && p.id === svc.id || (p.name || "").trim().toLowerCase() === name.toLowerCase()
+    );
+    const sameName = !!prev && (prev.name || "").trim().toLowerCase() === name.toLowerCase();
+    if (sameName && prev?.translations && !svc.translations) {
+      svc.translations = { ...prev.translations };
+    }
+    if (!isLatinServiceName(name) || options.hasDictionaryTranslation(name)) continue;
+    const t = svc.translations;
+    const done = !!t && isValidServiceTranslation({ ur: t.ur, ar: t.ar, roman_ur: t.roman_ur });
+    if (!done) need.push(svc);
+  }
+  if (need.length === 0) return;
+  const translate = options.translate ?? translateServiceNamesWithGemini;
+  let result = {};
+  try {
+    result = await translate(Array.from(new Set(need.map((s) => s.name.trim()))));
+  } catch (err) {
+    console.warn("Service translation skipped (will retry on next save):", err);
+    return;
+  }
+  for (const svc of need) {
+    const name = svc.name.trim();
+    const t = result[name];
+    if (isValidServiceTranslation(t)) {
+      svc.translations = {
+        ...svc.translations || {},
+        en: name,
+        ur: t.ur.trim(),
+        ar: t.ar.trim(),
+        roman_ur: t.roman_ur.trim()
+      };
+    }
+  }
+}
+async function translateServiceNamesWithGemini(names) {
+  const apiKey = (process.env.GEMINI_API_KEY || "").trim();
+  const list = names.map((n) => n.trim()).filter(Boolean).slice(0, 30);
+  if (!apiKey || list.length === 0) return {};
+  const ai = new GoogleGenAI({ apiKey, httpOptions: { headers: { "User-Agent": "aistudio-build" } } });
+  const model = (process.env.GEMINI_SERVICE_MODEL || "gemini-3.5-flash-lite").trim();
+  const prompt = "You translate hair salon, barber shop and beauty parlour service names for customers in Pakistan and the Gulf. For each English service name return: ur (natural everyday Urdu in Urdu script), ar (natural Arabic in Arabic script), roman_ur (the Urdu name written in English letters as Pakistanis type it on WhatsApp). Write EVERY word of ur and ar in Arabic script, including letters and abbreviations like QA or VIP, spelled as they are pronounced. Keep the meaning of the service. Return JSON only, an array with one object per input name, each with the fields en (the input name unchanged), ur, ar, roman_ur.\n" + JSON.stringify(list);
+  const call = ai.models.generateContent({
+    model,
+    contents: prompt,
+    config: {
+      responseMimeType: "application/json",
+      responseSchema: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            en: { type: Type.STRING },
+            ur: { type: Type.STRING },
+            ar: { type: Type.STRING },
+            roman_ur: { type: Type.STRING }
+          },
+          required: ["en", "ur", "ar", "roman_ur"]
+        }
+      }
+    }
+  });
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("translation timeout")), SERVICE_TRANSLATION_TIMEOUT_MS);
+  });
+  try {
+    const response = await Promise.race([call, timeout]);
+    const rows = JSON.parse((response.text || "[]").replace(/```json|```/g, "").trim());
+    const out = {};
+    if (Array.isArray(rows)) {
+      for (const row of rows) {
+        const en = typeof row?.en === "string" ? row.en.trim() : "";
+        if (en && isValidServiceTranslation(row)) {
+          out[en] = { ur: row.ur, ar: row.ar, roman_ur: row.roman_ur };
+        }
+      }
+    }
+    return out;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+// server/pgContextError.ts
 var PgContextError = class extends Error {
   constructor(code, message) {
     super(message);
     this.name = "PgContextError";
     this.code = code;
+    Object.setPrototypeOf(this, new.target.prototype);
   }
 };
+
+// server/stylistName.ts
+function normalizeStylistName(name) {
+  return String(name ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+}
+function sameStylist(a, b) {
+  const x = normalizeStylistName(a);
+  const y = normalizeStylistName(b);
+  return x.length > 0 && x === y;
+}
+
+// server/postgresRepo.ts
+import crypto from "crypto";
+import { Pool } from "pg";
+var SUPPORTED_CLIENT_LANGS = /* @__PURE__ */ new Set([
+  "en",
+  "roman_ur",
+  "ur",
+  "ar",
+  "it",
+  "ru",
+  "fr",
+  "de",
+  "es"
+]);
+function normalizeClientPreferredLang(value, fallback = "en") {
+  if (typeof value === "string" && SUPPORTED_CLIENT_LANGS.has(value)) {
+    return value;
+  }
+  return fallback;
+}
+function normalizeEnabledClientLangs(values, fallback = ["en", "roman_ur", "ur"]) {
+  if (!Array.isArray(values)) {
+    return [...fallback];
+  }
+  const filtered = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const item of values) {
+    if (typeof item === "string" && SUPPORTED_CLIENT_LANGS.has(item) && !seen.has(item)) {
+      seen.add(item);
+      filtered.push(item);
+    }
+  }
+  return filtered;
+}
 var PUBLIC_LOOKUP_CONTEXTS = /* @__PURE__ */ new WeakSet();
 var ACTIVE_TX_ROLES = /* @__PURE__ */ new WeakMap();
+var ACTIVE_TX_ACTORS = /* @__PURE__ */ new WeakMap();
+var ACTIVE_TX_SCOPES = /* @__PURE__ */ new WeakMap();
+function getPgActorContextKey() {
+  const configured = (process.env.PG_ACTOR_CONTEXT_SECRET || "").trim().toLowerCase();
+  if (!/^[0-9a-f]{64,}$/.test(configured) || configured.length % 2 !== 0) {
+    throw new PgContextError(
+      "MISSING_IDENTITY",
+      "PostgreSQL RLS signing is not configured: PG_ACTOR_CONTEXT_SECRET must be a 32-byte-or-longer hex secret."
+    );
+  }
+  const key = Buffer.from(configured, "hex");
+  if (key.length < 32) {
+    throw new PgContextError("MISSING_IDENTITY", "PostgreSQL RLS signing key is too short.");
+  }
+  return key;
+}
+function signPgActorContext(actor, scope) {
+  const issuedAt = Math.floor(Date.now() / 1e3);
+  const claims = {
+    v: 1,
+    kid: "v1",
+    iat: issuedAt,
+    exp: issuedAt + 900,
+    nonce: crypto.randomBytes(16).toString("hex"),
+    role: actor.role,
+    salonId: actor.salonId,
+    agentId: actor.agentId,
+    userId: actor.userId,
+    publicCode: scope.publicCode,
+    tokenHash: scope.tokenHash,
+    bookingId: scope.bookingId,
+    clientId: scope.clientId,
+    idempotencyKey: scope.idempotencyKey,
+    challengeId: scope.challengeId
+  };
+  const payload = JSON.stringify(claims);
+  const signature = crypto.createHmac("sha256", getPgActorContextKey()).update(payload, "utf8").digest("hex");
+  return { payload, signature };
+}
+function emptyPgActorScope() {
+  return {
+    publicCode: "",
+    tokenHash: "",
+    bookingId: "",
+    clientId: "",
+    idempotencyKey: "",
+    challengeId: ""
+  };
+}
 function isProductionEnv() {
   return process.env.NODE_ENV === "production";
 }
@@ -131,6 +324,17 @@ function assertProductionDatabaseReady() {
   }
   return { ok: true };
 }
+function parseSafePgTargetDiagnostics(connectionString) {
+  try {
+    const parsed = new URL(connectionString);
+    const host = parsed.hostname || "unknown";
+    const rawDb = parsed.pathname.replace(/^\/+/, "");
+    const database = rawDb ? decodeURIComponent(rawDb.split("/")[0]) : "unknown";
+    return { host, database };
+  } catch {
+    return { host: "unparseable", database: "unknown" };
+  }
+}
 function getPgPool() {
   if (!isProductionEnv() && global._workcraftPgTestPoolOverride) {
     return global._workcraftPgTestPoolOverride;
@@ -138,6 +342,13 @@ function getPgPool() {
   const connectionString = getDatabaseUrl();
   if (!connectionString) return null;
   if (!global._workcraftPgPool || global._workcraftPgPoolUrl !== connectionString) {
+    if (!global._workcraftPgTargetLogged) {
+      global._workcraftPgTargetLogged = true;
+      const target = parseSafePgTargetDiagnostics(connectionString);
+      console.info(
+        `WORKCRAFT_DB_TARGET host=${target.host} db=${target.database} vercel_env=${process.env.VERCEL_ENV || "unset"} node_env=${process.env.NODE_ENV || "unset"}`
+      );
+    }
     global._workcraftPgPool = new Pool({
       connectionString,
       max: process.env.VERCEL ? 2 : 10,
@@ -352,13 +563,64 @@ function createPublicFlowSalonActor(salonId) {
   });
 }
 async function writePgLocalGucs(client, normalized) {
+  const scope = ACTIVE_TX_SCOPES.get(client) || emptyPgActorScope();
+  const signed = signPgActorContext(normalized, scope);
   await client.query(
     `SELECT
        set_config('app.current_user_role', $1, true),
        set_config('app.current_salon_id', $2, true),
        set_config('app.current_agent_id', $3, true),
-       set_config('app.current_user_id', $4, true)`,
-    [normalized.role, normalized.salonId, normalized.agentId, normalized.userId]
+       set_config('app.current_user_id', $4, true),
+       set_config('app.actor_context_payload', $5, true),
+       set_config('app.actor_context_signature', $6, true)`,
+    [normalized.role, normalized.salonId, normalized.agentId, normalized.userId, signed.payload, signed.signature]
+  );
+}
+async function setPublicFlowScopedGucs(client, scope) {
+  const activeRole = ACTIVE_TX_ROLES.get(client);
+  const actor = ACTIVE_TX_ACTORS.get(client);
+  if (activeRole !== "PUBLIC_FLOW" || !actor || actor.role !== "PUBLIC_FLOW") {
+    throw new PgContextError(
+      "PRIVILEGE_ESCALATION",
+      "Public-flow scope can only be changed inside a verified PUBLIC_FLOW transaction."
+    );
+  }
+  const current = ACTIVE_TX_SCOPES.get(client) || emptyPgActorScope();
+  const next = { ...current };
+  for (const key of [
+    "publicCode",
+    "tokenHash",
+    "bookingId",
+    "clientId",
+    "idempotencyKey",
+    "challengeId"
+  ]) {
+    if (scope[key] !== void 0) {
+      next[key] = cleanActorId(scope[key], key);
+    }
+  }
+  ACTIVE_TX_SCOPES.set(client, next);
+  const signed = signPgActorContext(actor, next);
+  await client.query(
+    `SELECT
+       set_config('app.current_public_code', $1, true),
+       set_config('app.current_token_hash', $2, true),
+       set_config('app.current_booking_id', $3, true),
+       set_config('app.current_client_id', $4, true),
+       set_config('app.current_idempotency_key', $5, true),
+       set_config('app.current_challenge_id', $6, true),
+       set_config('app.actor_context_payload', $7, true),
+       set_config('app.actor_context_signature', $8, true)`,
+    [
+      next.publicCode,
+      next.tokenHash,
+      next.bookingId,
+      next.clientId,
+      next.idempotencyKey,
+      next.challengeId,
+      signed.payload,
+      signed.signature
+    ]
   );
 }
 async function narrowPublicFlowSalonContext(client, salonId) {
@@ -371,6 +633,8 @@ async function narrowPublicFlowSalonContext(client, salonId) {
   }
   const scoped = createPublicFlowSalonActor(salonId);
   const normalized = validatePgActorContext(scoped);
+  ACTIVE_TX_ACTORS.set(client, normalized);
+  if (!ACTIVE_TX_SCOPES.has(client)) ACTIVE_TX_SCOPES.set(client, emptyPgActorScope());
   await writePgLocalGucs(client, normalized);
 }
 async function withPgTransaction(ctx, fn) {
@@ -388,6 +652,8 @@ async function withPgTransaction(ctx, fn) {
     await client.query("BEGIN");
     inTx = true;
     ACTIVE_TX_ROLES.set(client, normalized.role);
+    ACTIVE_TX_ACTORS.set(client, normalized);
+    ACTIVE_TX_SCOPES.set(client, emptyPgActorScope());
     await writePgLocalGucs(client, normalized);
     const result = await fn(client);
     await client.query("COMMIT");
@@ -404,6 +670,8 @@ async function withPgTransaction(ctx, fn) {
     throw err;
   } finally {
     ACTIVE_TX_ROLES.delete(client);
+    ACTIVE_TX_ACTORS.delete(client);
+    ACTIVE_TX_SCOPES.delete(client);
     client.release();
   }
 }
@@ -422,10 +690,15 @@ async function persistPostgresSnapshotMirror(params, actor) {
     );
   }
   const pool = getPgPool();
-  if (!pool) return;
+  if (!pool) {
+    throw new Error("PostgreSQL is not configured");
+  }
   const packageTier = params.planTier === "STARTER" || params.planTier === "PRO" || params.planTier === "PRO++" || params.planTier === "GROWTH" || params.planTier === "VIP" || params.planTier === "CUSTOM" ? params.planTier : "PRO++";
   const billingStatus = normalizedActor.role === "FOUNDER" ? params.billingStatus === "ACTIVE" || params.billingStatus === "PAST_DUE" || params.billingStatus === "SUSPENDED" ? params.billingStatus : "PENDING_ACTIVATION" : "PENDING_ACTIVATION";
-  const enabledLangs = Array.isArray(params.enabledLangs) && params.enabledLangs.length > 0 ? params.enabledLangs : ["en", "roman_ur", "ur"];
+  const defaultLang = normalizeClientPreferredLang(params.defaultLang, "en");
+  const normalizedEnabledLangs = normalizeEnabledClientLangs(params.enabledLangs);
+  const enabledLangs = normalizedEnabledLangs.length > 0 ? normalizedEnabledLangs : ["en", "roman_ur", "ur"];
+  const operatingHoursJson = params.operatingHours && typeof params.operatingHours === "object" ? JSON.stringify(params.operatingHours) : null;
   try {
     await withPgTransaction(actor, async (client) => {
       if (normalizedActor.role === "FOUNDER") {
@@ -435,14 +708,16 @@ async function persistPostgresSnapshotMirror(params, actor) {
              salon_category, owner_auth_phone, public_contact_phone, public_whatsapp_phone,
              timezone_iana, timezone_offset_hours, currency, currency_code, currency_symbol,
              default_lang, enabled_langs, package_tier, plan_tier, monthly_booking_limit,
-             billing_status, whatsapp_addon_enabled, address, google_maps_url, google_review_url
+             billing_status, whatsapp_addon_enabled, address, google_maps_url, google_review_url,
+             operating_hours
            )
            VALUES (
              $1, $2, $3, $4, $5,
              $6, $7, $8, $9,
              $10, $11, $12, $12, $13,
              $14, $15::text[], $16, $16, $17,
-             $18, FALSE, $19, $20, $21
+             $18, FALSE, $19, $20, $21,
+             COALESCE($22::jsonb, '{}'::jsonb)
            )
            ON CONFLICT (id) DO UPDATE SET
              public_code = COALESCE(salons.public_code, EXCLUDED.public_code),
@@ -464,6 +739,10 @@ async function persistPostgresSnapshotMirror(params, actor) {
              address = EXCLUDED.address,
              google_maps_url = EXCLUDED.google_maps_url,
              google_review_url = EXCLUDED.google_review_url,
+             operating_hours = CASE
+               WHEN $22::jsonb IS NOT NULL THEN $22::jsonb
+               ELSE salons.operating_hours
+             END,
              updated_at = NOW()`,
           [
             params.salonId,
@@ -479,14 +758,15 @@ async function persistPostgresSnapshotMirror(params, actor) {
             Number.isFinite(params.timezoneOffsetHours) ? params.timezoneOffsetHours : 5,
             params.currencyCode,
             params.currencySymbol,
-            params.defaultLang || "en",
+            defaultLang,
             enabledLangs,
             packageTier,
             params.monthlyLimit,
             billingStatus,
             params.address || "",
             params.googleMapsUrl || "",
-            params.googleReviewUrl || ""
+            params.googleReviewUrl || "",
+            operatingHoursJson
           ]
         );
         return;
@@ -524,10 +804,10 @@ async function persistPostgresSnapshotMirror(params, actor) {
             Number.isFinite(params.timezoneOffsetHours) ? params.timezoneOffsetHours : 5,
             params.currencyCode,
             params.currencySymbol,
-            params.defaultLang || "en",
+            defaultLang,
             enabledLangs,
-            packageTier,
-            params.monthlyLimit,
+            "STARTER",
+            750,
             params.address || "",
             params.googleMapsUrl || "",
             params.googleReviewUrl || "",
@@ -542,14 +822,16 @@ async function persistPostgresSnapshotMirror(params, actor) {
            salon_category, owner_auth_phone, public_contact_phone, public_whatsapp_phone,
            timezone_iana, timezone_offset_hours, currency, currency_code, currency_symbol,
            default_lang, enabled_langs, package_tier, plan_tier, monthly_booking_limit,
-           billing_status, whatsapp_addon_enabled, address, google_maps_url, google_review_url
+           billing_status, whatsapp_addon_enabled, address, google_maps_url, google_review_url,
+           operating_hours
          )
          VALUES (
            $1, $2, $3, $4, $5,
            $6, $7, $8, $9,
            $10, $11, $12, $12, $13,
            $14, $15::text[], $16, $16, $17,
-           'PENDING_ACTIVATION', FALSE, $18, $19, $20
+           'PENDING_ACTIVATION', FALSE, $18, $19, $20,
+           COALESCE($21::jsonb, '{}'::jsonb)
          )
          ON CONFLICT (id) DO UPDATE SET
            public_code = COALESCE(salons.public_code, EXCLUDED.public_code),
@@ -567,6 +849,10 @@ async function persistPostgresSnapshotMirror(params, actor) {
            address = EXCLUDED.address,
            google_maps_url = EXCLUDED.google_maps_url,
            google_review_url = EXCLUDED.google_review_url,
+           operating_hours = CASE
+             WHEN $21::jsonb IS NOT NULL THEN $21::jsonb
+             ELSE salons.operating_hours
+           END,
            updated_at = NOW()`,
         [
           params.salonId,
@@ -582,13 +868,14 @@ async function persistPostgresSnapshotMirror(params, actor) {
           Number.isFinite(params.timezoneOffsetHours) ? params.timezoneOffsetHours : 5,
           params.currencyCode,
           params.currencySymbol,
-          params.defaultLang || "en",
+          defaultLang,
           enabledLangs,
-          packageTier,
-          params.monthlyLimit,
+          "STARTER",
+          750,
           params.address || "",
           params.googleMapsUrl || "",
-          params.googleReviewUrl || ""
+          params.googleReviewUrl || "",
+          operatingHoursJson
         ]
       );
     });
@@ -605,6 +892,144 @@ async function persistPostgresSnapshotMirror(params, actor) {
     }
   }
 }
+async function syncSalonStylistsInPostgres(salonId, barbers, actor, options = {}) {
+  assertOwnerOrFounderActor(actor, salonId, "syncSalonStylistsInPostgres");
+  const pool = getPgPool();
+  if (!pool) {
+    throw new Error("PostgreSQL is not configured");
+  }
+  const cleaned = barbers.map((b) => typeof b === "string" ? b.trim() : "").filter(Boolean).slice(0, 30);
+  if (cleaned.length === 0) return;
+  const normalized = cleaned.map((name) => name.toLocaleLowerCase());
+  if (new Set(normalized).size !== normalized.length) {
+    throw new Error("Stylist names must be unique.");
+  }
+  await withPgTransaction(actor, async (client) => {
+    const salonPlan = await client.query(
+      `SELECT plan_tier FROM salons WHERE id = $1 FOR UPDATE`,
+      [salonId]
+    );
+    const planTier = String(salonPlan.rows[0]?.plan_tier || "").toUpperCase();
+    const activeCap = planTier ? planTier === "STARTER" ? 2 : planTier === "PRO" ? 4 : planTier === "PRO++" ? 7 : 30 : Math.max(1, Math.min(30, Number(options.activeStylistLimit || 7)));
+    const activeCountResult = await client.query(
+      `SELECT COUNT(*)::text AS count FROM stylists WHERE salon_id = $1 AND active = TRUE`,
+      [salonId]
+    );
+    const currentActiveCount = Number(activeCountResult.rows[0]?.count || 0);
+    if (cleaned.length > activeCap && cleaned.length > currentActiveCount) {
+      throw new Error(
+        `Your ${planTier === "PRO" ? "Growth" : planTier === "PRO++" ? "VIP" : planTier === "STARTER" ? "Starter" : "Custom"} package allows ${activeCap} active stylists. Remove an active stylist or upgrade your package to add another.`
+      );
+    }
+    const rename = options.rename;
+    if (rename?.from?.trim() && rename?.to?.trim() && rename.from.trim().toLocaleLowerCase() !== rename.to.trim().toLocaleLowerCase()) {
+      const oldRes = await client.query(
+        `SELECT id FROM stylists
+         WHERE salon_id = $1 AND LOWER(BTRIM(name)) = LOWER(BTRIM($2))
+         LIMIT 1 FOR UPDATE`,
+        [salonId, rename.from.trim()]
+      );
+      if (oldRes.rows.length === 0) {
+        throw new Error("The stylist being edited could not be found. Refresh the roster and try again.");
+      }
+      const duplicateRes = await client.query(
+        `SELECT id FROM stylists
+         WHERE salon_id = $1 AND LOWER(BTRIM(name)) = LOWER(BTRIM($2))
+         LIMIT 1 FOR UPDATE`,
+        [salonId, rename.to.trim()]
+      );
+      if (duplicateRes.rows.some((row) => row.id !== oldRes.rows[0].id)) {
+        throw new Error("A stylist with this name already exists.");
+      }
+      const chairLabel = String(options.chairAssignments?.[rename.to] || "").trim();
+      await client.query(
+        `UPDATE stylists
+            SET name = $3,
+                chair_label = CASE WHEN $4 <> '' THEN $4 ELSE chair_label END,
+                active = TRUE
+          WHERE salon_id = $1 AND id = $2`,
+        [salonId, oldRes.rows[0].id, rename.to.trim(), chairLabel]
+      );
+    }
+    for (const name of cleaned) {
+      const chairLabel = String(options.chairAssignments?.[name] || "").trim();
+      const existing = await client.query(
+        `SELECT id FROM stylists
+         WHERE salon_id = $1 AND LOWER(BTRIM(name)) = LOWER(BTRIM($2))
+         LIMIT 1 FOR UPDATE`,
+        [salonId, name]
+      );
+      if (existing.rows[0]?.id) {
+        await client.query(
+          `UPDATE stylists
+              SET name = $3,
+                  chair_label = CASE WHEN $4 <> '' THEN $4 ELSE chair_label END,
+                  active = TRUE
+            WHERE salon_id = $1 AND id = $2`,
+          [salonId, existing.rows[0].id, name, chairLabel]
+        );
+      } else {
+        await client.query(
+          `INSERT INTO stylists (salon_id, name, chair_label, active)
+           VALUES ($1, $2, COALESCE(NULLIF($3, ''), 'Chair 1'), TRUE)`,
+          [salonId, name, chairLabel]
+        );
+      }
+    }
+    await client.query(
+      `UPDATE stylists
+          SET active = FALSE
+        WHERE salon_id = $1
+          AND active = TRUE
+          AND LOWER(BTRIM(name)) <> ALL($2::text[])`,
+      [salonId, normalized]
+    );
+  });
+}
+async function listActiveSalonStylistsInPostgres(salonId, actor) {
+  assertOwnerOrFounderActor(
+    actor,
+    salonId,
+    "listActiveSalonStylistsInPostgres"
+  );
+  const pool = getPgPool();
+  if (!pool) {
+    throw new Error("PostgreSQL is not configured");
+  }
+  return withPgTransaction(actor, async (client) => {
+    const result = await client.query(
+      `SELECT name
+         FROM stylists
+        WHERE salon_id = $1
+          AND active = TRUE
+        ORDER BY created_at ASC`,
+      [salonId]
+    );
+    return result.rows.map((row) => row.name);
+  });
+}
+async function listActiveSalonStylistRecordsInPostgres(salonId, actor) {
+  assertOwnerOrFounderActor(
+    actor,
+    salonId,
+    "listActiveSalonStylistRecordsInPostgres"
+  );
+  const pool = getPgPool();
+  if (!pool) {
+    throw new Error("PostgreSQL is not configured");
+  }
+  return withPgTransaction(actor, async (client) => {
+    const result = await client.query(
+      `SELECT id::text AS id, name
+         FROM stylists
+        WHERE salon_id = $1
+          AND active = TRUE
+        ORDER BY created_at ASC`,
+      [salonId]
+    );
+    return result.rows;
+  });
+}
 async function findSalonByPublicCodeInPostgres(publicCode) {
   const cleanCode = typeof publicCode === "string" ? publicCode.trim() : "";
   if (!cleanCode || !cleanCode.startsWith("wc_")) return null;
@@ -612,6 +1037,7 @@ async function findSalonByPublicCodeInPostgres(publicCode) {
   if (!pool) return null;
   try {
     return await withPgTransaction(createPublicFlowLookupActor(), async (client) => {
+      await setPublicFlowScopedGucs(client, { publicCode: cleanCode });
       const res = await client.query(
         `SELECT id, public_code, salon_name, salon_category, owner_auth_phone, public_contact_phone,
                 public_whatsapp_phone, timezone_iana, timezone_offset_hours, currency_code, currency_symbol,
@@ -624,10 +1050,8 @@ async function findSalonByPublicCodeInPostgres(publicCode) {
       );
       if (res.rows.length === 0) return null;
       const row = res.rows[0];
-      const defaultLang = row.default_lang === "roman_ur" || row.default_lang === "ur" || row.default_lang === "ar" ? row.default_lang : "en";
-      const enabledLangs = Array.isArray(row.enabled_langs) ? row.enabled_langs.filter(
-        (l) => l === "en" || l === "roman_ur" || l === "ur" || l === "ar"
-      ) : ["en", "roman_ur", "ur"];
+      const defaultLang = normalizeClientPreferredLang(row.default_lang, "en");
+      const enabledLangs = Array.isArray(row.enabled_langs) ? normalizeEnabledClientLangs(row.enabled_langs) : ["en", "roman_ur", "ur"];
       return {
         id: row.id,
         publicCode: row.public_code,
@@ -656,10 +1080,7 @@ async function findSalonByPublicCodeInPostgres(publicCode) {
       throw err;
     }
     console.warn("Postgres public_code lookup failed:", err);
-    if (isProductionEnv()) {
-      throw err;
-    }
-    return null;
+    throw err;
   }
 }
 async function recordBookingInPostgres(params) {
@@ -684,6 +1105,7 @@ async function recordBookingInPostgres(params) {
   }
   try {
     return await withPgTransaction(createPublicFlowLookupActor(), async (client) => {
+      await setPublicFlowScopedGucs(client, { publicCode: cleanCode });
       const salonRes = await client.query(
         "SELECT id FROM salons WHERE public_code = $1 LIMIT 1",
         [cleanCode]
@@ -697,35 +1119,12 @@ async function recordBookingInPostgres(params) {
       }
       const salonId = salonRes.rows[0].id;
       await narrowPublicFlowSalonContext(client, salonId);
-      const generatedClientId = `cli-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-      const cliRes = await client.query(
-        `INSERT INTO clients (
-           id, salon_id, name, phone, phone_e164, preferred_language, preferred_lang, awaiting_language_selection
-         )
-         VALUES ($1, $2, $3, $4, $4, $5, $5, FALSE)
-         ON CONFLICT (salon_id, phone_e164) DO UPDATE SET
-           name = EXCLUDED.name,
-           preferred_language = EXCLUDED.preferred_language,
-           preferred_lang = EXCLUDED.preferred_lang,
-           updated_at = NOW()
-         RETURNING id`,
-        [
-          generatedClientId,
-          salonId,
-          params.clientName,
-          params.clientPhoneE164,
-          params.preferredLang
-        ]
-      );
-      const clientId = cliRes.rows[0].id;
-      const styRes = await client.query(
-        `INSERT INTO stylists (salon_id, name)
-         VALUES ($1, $2)
-         ON CONFLICT (salon_id, name) DO UPDATE SET active = TRUE
-         RETURNING id`,
-        [salonId, params.stylistName]
-      );
-      const stylistUuid = styRes.rows[0].id;
+      const bookingUuid = crypto.randomUUID();
+      await setPublicFlowScopedGucs(client, {
+        tokenHash: params.accessTokenHash,
+        bookingId: bookingUuid,
+        idempotencyKey: params.idempotencyKey || ""
+      });
       if (params.idempotencyKey) {
         const dup = await client.query(
           `SELECT id FROM bookings WHERE salon_id = $1 AND idempotency_key = $2 LIMIT 1`,
@@ -733,15 +1132,48 @@ async function recordBookingInPostgres(params) {
         );
         if (dup.rows.length > 0) return { ok: true };
       }
+      const generatedClientId = `cli-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      const cliRes = await client.query(
+        `SELECT upsert_public_booking_client($1, $2, $3, $4, $5) AS id`,
+        [
+          salonId,
+          generatedClientId,
+          params.clientName,
+          params.clientPhoneE164,
+          params.preferredLang
+        ]
+      );
+      const clientId = cliRes.rows[0].id;
+      await setPublicFlowScopedGucs(client, { clientId });
+      const styRes = await client.query(
+        `SELECT id
+         FROM stylists
+         WHERE salon_id = $1
+           AND LOWER(BTRIM(name)) = LOWER(BTRIM($2))
+           AND active = TRUE
+         LIMIT 1`,
+        [salonId, params.stylistName]
+      );
+      if (styRes.rows.length === 0) {
+        return {
+          ok: false,
+          code: "OVERLAP",
+          error: "Selected stylist is not available for booking at this salon."
+        };
+      }
+      const stylistUuid = styRes.rows[0].id;
+      const leaveConflict = await client.query(`SELECT id FROM stylist_leaves WHERE salon_id=$1 AND stylist_id=$2::uuid AND lock_type='LEAVE' AND starts_at<$4::timestamptz AND ends_at>$3::timestamptz LIMIT 1`, [salonId, stylistUuid, params.startsAtIso, params.endsAtIso]);
+      if (leaveConflict.rows.length) return { ok: false, code: "OVERLAP", error: "The selected stylist is on leave during this time. Please choose another stylist or time." };
       const bkRes = await client.query(
         `INSERT INTO bookings (
-           salon_id, client_id, stylist_id, booking_ref, services_snapshot,
+           id, salon_id, client_id, stylist_id, booking_ref, services_snapshot,
            total_price, total_duration_mins, starts_at, ends_at,
            status, source, idempotency_key, proof_hash
          )
-         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8::timestamptz, $9::timestamptz, 'CONFIRMED', $10, $11, $12)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9::timestamptz, $10::timestamptz, 'CONFIRMED', $11, $12, $13)
          RETURNING id`,
         [
+          bookingUuid,
           salonId,
           clientId,
           stylistUuid,
@@ -756,27 +1188,22 @@ async function recordBookingInPostgres(params) {
           params.proofHash
         ]
       );
-      const bookingUuid = bkRes.rows[0].id;
+      const committedBookingUuid = bkRes.rows[0].id;
       await client.query(
         `INSERT INTO booking_access_tokens (token_hash, booking_id, salon_id, expires_at)
          VALUES ($1, $2, $3, $4::timestamptz)`,
-        [params.accessTokenHash, bookingUuid, salonId, params.accessTokenExpiresAtIso]
+        [params.accessTokenHash, committedBookingUuid, salonId, params.accessTokenExpiresAtIso]
       );
       await client.query(
-        `INSERT INTO salon_usage_monthly (salon_id, billing_month, billable_bookings, limit_snapshot)
-         VALUES ($1, $2, 1, $3)
-         ON CONFLICT (salon_id, billing_month) DO UPDATE SET
-           billable_bookings = salon_usage_monthly.billable_bookings + 1,
-           limit_snapshot = EXCLUDED.limit_snapshot,
-           updated_at = NOW()`,
-        [salonId, params.billingMonth, params.monthlyLimit]
+        `SELECT increment_salon_monthly_booking_usage($1, $2, $3) AS billable_bookings`,
+        [salonId, committedBookingUuid, params.billingMonth]
       );
       await client.query(
         `INSERT INTO booking_audit_log (salon_id, booking_id, actor_type, action, new_state)
          VALUES ($1, $2, 'CUSTOMER', 'CREATED', $3::jsonb)`,
         [
           salonId,
-          bookingUuid,
+          committedBookingUuid,
           JSON.stringify({ startsAt: params.startsAtIso, stylist: params.stylistName })
         ]
       );
@@ -789,6 +1216,13 @@ async function recordBookingInPostgres(params) {
         ok: false,
         code: "OVERLAP",
         error: "That stylist was just booked for this time slot. Please choose another open slot."
+      };
+    }
+    if (pgErr?.code === "P0002") {
+      return {
+        ok: false,
+        code: "DB_UNAVAILABLE",
+        error: "This salon has reached its monthly online booking capacity. Please contact the salon directly."
       };
     }
     console.error("Postgres booking commit failed (fail-closed):", err);
@@ -870,14 +1304,14 @@ function mapRawBookingRow(row) {
     whatsappPhone: row.whatsapp_phone || "",
     timezoneOffsetHours: Number(row.timezone_offset_hours ?? 5),
     currencySymbol: row.currency_symbol || "PKR ",
-    defaultLang: row.default_lang || "en",
+    defaultLang: normalizeClientPreferredLang(row.default_lang, "en"),
     address: row.address || "",
     googleMapsUrl: row.google_maps_url || "",
     googleReviewUrl: row.google_review_url || "",
     clientId: row.client_id,
     clientName: row.client_name,
     clientPhone: row.client_phone,
-    preferredLanguage: row.preferred_language,
+    preferredLanguage: row.preferred_language ? normalizeClientPreferredLang(row.preferred_language, "en") : null,
     stylistId: row.stylist_id,
     stylistName: row.stylist_name,
     bookingRef: row.booking_ref,
@@ -941,24 +1375,59 @@ async function queryAvailabilitySnapshotWithClient(client, params) {
      GROUP BY sv.id, sv.name, sv.price, sv.duration_mins, sv.buffer_after_mins, sv.active`,
     [params.salonId]
   );
-  const bookingsRes = await client.query(
-    `SELECT b.id, b.booking_ref, b.stylist_id, st.name AS stylist_name,
-            b.starts_at, b.ends_at, b.status, b.total_duration_mins
-     FROM bookings b
-     JOIN stylists st ON st.id = b.stylist_id
-     WHERE b.salon_id = $1
-       AND b.status IN ('CONFIRMED', 'IN_CHAIR')
-       AND b.ends_at > $2::timestamptz
-       AND b.starts_at < $3::timestamptz
-       AND ($4::text IS NULL OR (b.id::text <> $4 AND b.booking_ref <> $4))
-     ORDER BY b.starts_at ASC`,
-    [
-      params.salonId,
-      params.windowStartIso,
-      params.windowEndIso,
-      params.excludeBookingId || null
-    ]
-  );
+  const isPublicFlow = ACTIVE_TX_ROLES.get(client) === "PUBLIC_FLOW";
+  let availabilityBookings;
+  if (isPublicFlow) {
+    const busyRes = await client.query(
+      `SELECT stylist_id, stylist_name, starts_at, ends_at, status, total_duration_mins
+       FROM get_public_stylist_busy_blocks($1, $2::timestamptz, $3::timestamptz, $4)`,
+      [
+        params.salonId,
+        params.windowStartIso,
+        params.windowEndIso,
+        params.excludeBookingId || null
+      ]
+    );
+    availabilityBookings = busyRes.rows.map((r) => ({
+      id: "",
+      bookingRef: "",
+      stylistId: r.stylist_id,
+      stylistName: r.stylist_name,
+      startsAtIso: toIsoString(r.starts_at),
+      endsAtIso: toIsoString(r.ends_at),
+      status: r.status,
+      totalDurationMins: Number(r.total_duration_mins ?? 35)
+    }));
+  } else {
+    const bookingsRes = await client.query(
+      `SELECT b.id, b.booking_ref, b.stylist_id, st.name AS stylist_name,
+              b.starts_at, b.ends_at, b.status, b.total_duration_mins
+       FROM bookings b
+       JOIN stylists st ON st.id = b.stylist_id
+       WHERE b.salon_id = $1
+         AND b.status IN ('CONFIRMED', 'IN_CHAIR')
+         AND b.ends_at > $2::timestamptz
+         AND b.starts_at < $3::timestamptz
+         AND ($4::text IS NULL OR (b.id::text <> $4 AND b.booking_ref <> $4))
+       ORDER BY b.starts_at ASC`,
+      [
+        params.salonId,
+        params.windowStartIso,
+        params.windowEndIso,
+        params.excludeBookingId || null
+      ]
+    );
+    availabilityBookings = bookingsRes.rows.map((r) => ({
+      id: r.id,
+      bookingRef: r.booking_ref,
+      stylistId: r.stylist_id,
+      stylistName: r.stylist_name,
+      startsAtIso: toIsoString(r.starts_at),
+      endsAtIso: toIsoString(r.ends_at),
+      status: r.status,
+      totalDurationMins: Number(r.total_duration_mins ?? 35)
+    }));
+  }
   const leavesRes = await client.query(
     `SELECT sl.id, sl.stylist_id, st.name AS stylist_name,
             sl.lock_type, sl.starts_at, sl.ends_at, sl.reason
@@ -989,16 +1458,7 @@ async function queryAvailabilitySnapshotWithClient(client, params) {
       active: Boolean(r.active),
       eligibleStylists: Array.isArray(r.eligible_stylists) ? r.eligible_stylists : []
     })),
-    bookings: bookingsRes.rows.map((r) => ({
-      id: r.id,
-      bookingRef: r.booking_ref,
-      stylistId: r.stylist_id,
-      stylistName: r.stylist_name,
-      startsAtIso: toIsoString(r.starts_at),
-      endsAtIso: toIsoString(r.ends_at),
-      status: r.status,
-      totalDurationMins: Number(r.total_duration_mins ?? 35)
-    })),
+    bookings: availabilityBookings,
     leaves: leavesRes.rows.map((r) => ({
       id: r.id,
       stylistId: r.stylist_id,
@@ -1035,6 +1495,7 @@ async function getBookingByAccessTokenFromPostgres(rawToken) {
   }
   const tokenHash = hashAccessToken(rawToken);
   return await withPgTransaction(createPublicFlowLookupActor(), async (client) => {
+    await setPublicFlowScopedGucs(client, { publicCode });
     const salonRes = await client.query(
       "SELECT id FROM salons WHERE public_code = $1 LIMIT 1",
       [publicCode]
@@ -1042,6 +1503,7 @@ async function getBookingByAccessTokenFromPostgres(rawToken) {
     if (salonRes.rows.length === 0) return null;
     const salonId = salonRes.rows[0].id;
     await narrowPublicFlowSalonContext(client, salonId);
+    await setPublicFlowScopedGucs(client, { tokenHash });
     const res = await client.query(
       `SELECT bat.revoked_at, bat.expires_at,
               b.id, b.salon_id, s.public_code AS salon_public_code, s.salon_name,
@@ -1091,6 +1553,7 @@ async function rescheduleBookingByAccessTokenInPostgres(params) {
   const tokenHash = hashAccessToken(params.rawToken);
   try {
     return await withPgTransaction(createPublicFlowLookupActor(), async (client) => {
+      await setPublicFlowScopedGucs(client, { publicCode });
       const salonRes = await client.query(
         "SELECT id FROM salons WHERE public_code = $1 LIMIT 1",
         [publicCode]
@@ -1104,6 +1567,7 @@ async function rescheduleBookingByAccessTokenInPostgres(params) {
       }
       const salonId = salonRes.rows[0].id;
       await narrowPublicFlowSalonContext(client, salonId);
+      await setPublicFlowScopedGucs(client, { tokenHash });
       const lockRes = await client.query(
         `SELECT bat.id AS token_id, bat.revoked_at, bat.expires_at,
                 b.id, b.salon_id, s.public_code AS salon_public_code, s.salon_name,
@@ -1170,12 +1634,21 @@ async function rescheduleBookingByAccessTokenInPostgres(params) {
         };
       }
       const styRes = await client.query(
-        `INSERT INTO stylists (salon_id, name)
-         VALUES ($1, $2)
-         ON CONFLICT (salon_id, name) DO UPDATE SET active = TRUE
-         RETURNING id`,
+        `SELECT id
+         FROM stylists
+         WHERE salon_id = $1
+           AND LOWER(BTRIM(name)) = LOWER(BTRIM($2))
+           AND active = TRUE
+         LIMIT 1`,
         [salonId, slotChoice.barberName]
       );
+      if (styRes.rows.length === 0) {
+        return {
+          ok: false,
+          statusCode: 409,
+          error: "Selected stylist is not available at this salon."
+        };
+      }
       const nextStylistId = styRes.rows[0].id;
       await client.query(
         `UPDATE bookings
@@ -1281,6 +1754,7 @@ async function cancelBookingByAccessTokenInPostgres(params) {
   const tokenHash = hashAccessToken(params.rawToken);
   try {
     return await withPgTransaction(createPublicFlowLookupActor(), async (client) => {
+      await setPublicFlowScopedGucs(client, { publicCode });
       const salonRes = await client.query(
         "SELECT id FROM salons WHERE public_code = $1 LIMIT 1",
         [publicCode]
@@ -1294,6 +1768,7 @@ async function cancelBookingByAccessTokenInPostgres(params) {
       }
       const salonId = salonRes.rows[0].id;
       await narrowPublicFlowSalonContext(client, salonId);
+      await setPublicFlowScopedGucs(client, { tokenHash });
       const lockRes = await client.query(
         `SELECT bat.revoked_at, bat.expires_at,
                 b.id, b.salon_id, s.public_code AS salon_public_code, s.salon_name,
@@ -1549,11 +2024,18 @@ async function updateBookingStatusInPostgres(params, actor) {
       }
       const currentBooking = mapRawBookingRow(lockRes.rows[0]);
       const prevStatus = currentBooking.status;
-      if (prevStatus === "COMPLETED" && params.nextStatus !== "COMPLETED") {
+      if (prevStatus === "COMPLETED" && params.nextStatus !== "COMPLETED" && params.nextStatus !== "NO_SHOW") {
         return {
           ok: false,
           statusCode: 409,
           error: `Completed appointments cannot transition to ${params.nextStatus}.`
+        };
+      }
+      if (params.nextStatus === "NO_SHOW" && prevStatus !== "COMPLETED") {
+        return {
+          ok: false,
+          statusCode: 409,
+          error: "Only completed appointments can be corrected to Not Visited."
         };
       }
       if (prevStatus === "CANCELED" && params.nextStatus !== "CANCELED") {
@@ -1585,13 +2067,29 @@ async function updateBookingStatusInPostgres(params, actor) {
         await client.query(
           `UPDATE clients
            SET last_completed_visit_at = $1::timestamptz,
-               total_visits = total_visits + 1,
+               total_visits = COALESCE(total_visits, 0) + 1,
                updated_at = NOW()
            WHERE id = $2 AND salon_id = $3`,
           [nowIso, currentBooking.clientId, params.salonId]
         );
+      } else if (prevStatus === "COMPLETED" && params.nextStatus === "NO_SHOW") {
+        await client.query(
+          `UPDATE clients c
+           SET total_visits = GREATEST(COALESCE(c.total_visits, 0) - 1, 0),
+               last_completed_visit_at = (
+                 SELECT MAX(b.completed_at)
+                 FROM bookings b
+                 WHERE b.client_id = c.id
+                   AND b.salon_id = c.salon_id
+                   AND b.status = 'COMPLETED'
+                   AND b.id <> $2
+               ),
+               updated_at = NOW()
+           WHERE c.id = $1 AND c.salon_id = $3`,
+          [currentBooking.clientId, currentBooking.id, params.salonId]
+        );
       }
-      const auditAction = params.nextStatus === "CANCELED" ? "CANCELED" : params.nextStatus === "COMPLETED" ? "COMPLETED" : params.nextStatus === "IN_CHAIR" ? "IN_CHAIR" : "CREATED";
+      const auditAction = params.nextStatus === "NO_SHOW" ? "NO_SHOW" : params.nextStatus === "CANCELED" ? "CANCELED" : params.nextStatus === "COMPLETED" ? "COMPLETED" : params.nextStatus === "IN_CHAIR" ? "IN_CHAIR" : "CREATED";
       await client.query(
         `INSERT INTO booking_audit_log (salon_id, booking_id, actor_type, action, previous_state, new_state)
          VALUES ($1, $2, 'OWNER', $3, $4::jsonb, $5::jsonb)`,
@@ -1861,6 +2359,15 @@ async function listSalonBookingsFromPostgres(salonId, actor) {
   const pool = getPgPool();
   if (!pool) return null;
   return await withPgTransaction(actor, async (client) => {
+    const salonRes = await client.query(
+      `SELECT timezone_iana
+       FROM salons
+       WHERE id = $1
+       LIMIT 1`,
+      [salonId]
+    );
+    if (salonRes.rows.length === 0) return null;
+    const timezoneIana = salonRes.rows[0].timezone_iana || "Asia/Karachi";
     const bkRes = await client.query(
       `${JOINED_BOOKING_SELECT}
        WHERE b.salon_id = $1
@@ -1886,9 +2393,773 @@ async function listSalonBookingsFromPostgres(salonId, actor) {
         action: r.action,
         note: typeof r.new_state?.summary === "string" ? r.new_state.summary : `${r.action} (${r.actor_type})`,
         createdAt: toIsoString(r.created_at)
+      })),
+      timezoneIana
+    };
+  });
+}
+async function listSalonBookingHistoryFromPostgres(salonId, actor, cursor) {
+  assertOwnerOrFounderActor(actor, salonId, "listSalonBookingHistory");
+  const pool = getPgPool();
+  if (!pool) return null;
+  return await withPgTransaction(actor, async (client) => {
+    const salonRes = await client.query(
+      `SELECT timezone_iana
+       FROM salons
+       WHERE id = $1
+       LIMIT 1`,
+      [salonId]
+    );
+    if (salonRes.rows.length === 0) return null;
+    const timezoneIana = salonRes.rows[0].timezone_iana || "Asia/Karachi";
+    const query = cursor ? await client.query(
+      `${JOINED_BOOKING_SELECT}
+           WHERE b.salon_id = $1
+             AND (b.starts_at, b.id::text) < ($2::timestamptz, $3::text)
+           ORDER BY b.starts_at DESC, b.id DESC
+           LIMIT 51`,
+      [salonId, cursor.startsAtIso, cursor.id]
+    ) : await client.query(
+      `${JOINED_BOOKING_SELECT}
+           WHERE b.salon_id = $1
+           ORDER BY b.starts_at DESC, b.id DESC
+           LIMIT 51`,
+      [salonId]
+    );
+    const hasMore = query.rows.length > 50;
+    const pageRows = query.rows.slice(0, 50);
+    const lastRow = pageRows[pageRows.length - 1];
+    return {
+      bookings: pageRows.map(mapRawBookingRow),
+      timezoneIana,
+      hasMore,
+      nextCursor: hasMore && lastRow ? {
+        startsAtIso: toIsoString(lastRow.starts_at),
+        id: lastRow.id
+      } : null
+    };
+  });
+}
+async function syncSalonServicesInPostgres(salonId, services, actor, options = {}) {
+  assertOwnerOrFounderActor(actor, salonId, "syncSalonServicesInPostgres");
+  const pool = getPgPool();
+  if (!pool || !Array.isArray(services) || services.length === 0) return;
+  try {
+    await withPgTransaction(actor, async (client) => {
+      for (const svc of services.slice(0, 30)) {
+        const cleanName = typeof svc?.name === "string" ? svc.name.trim() : "";
+        if (!cleanName) continue;
+        const price = Math.max(0, Math.round(Number(svc.price) || 0));
+        const durationMins = Math.min(480, Math.max(5, Math.round(Number(svc.durationMins) || 35)));
+        const bufferAfterMins = Math.min(120, Math.max(0, Math.round(Number(svc.bufferAfterMins) || 0)));
+        const isActive = svc.active !== false;
+        const translationsJson = JSON.stringify(svc.translations || {});
+        const existingRes = await client.query(
+          `SELECT id
+           FROM services
+           WHERE salon_id = $1
+             AND LOWER(BTRIM(name)) = LOWER(BTRIM($2))
+           LIMIT 1`,
+          [salonId, cleanName]
+        );
+        let serviceId = existingRes.rows[0]?.id || "";
+        if (serviceId) {
+          await client.query(
+            `UPDATE services
+             SET price = $2,
+                 duration_mins = $3,
+                 buffer_after_mins = $4,
+                 active = $5,
+                 is_active = $5,
+                 translations = CASE
+                   WHEN $6::jsonb <> '{}'::jsonb THEN $6::jsonb
+                   ELSE translations
+                 END
+             WHERE id = $1 AND salon_id = $7`,
+            [serviceId, price, durationMins, bufferAfterMins, isActive, translationsJson, salonId]
+          );
+        } else {
+          const insRes = await client.query(
+            `INSERT INTO services (
+               salon_id, name, price, duration_mins, buffer_after_mins,
+               translations, active, is_active
+             )
+             VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $7)
+             RETURNING id`,
+            [salonId, cleanName, price, durationMins, bufferAfterMins, translationsJson, isActive]
+          );
+          serviceId = insRes.rows[0]?.id || "";
+        }
+        if (serviceId && Array.isArray(svc.eligibleStylists)) {
+          await client.query(`DELETE FROM service_stylists WHERE service_id = $1`, [serviceId]);
+          for (const stylistName of svc.eligibleStylists.slice(0, 20)) {
+            const stRes = await client.query(
+              `SELECT id
+               FROM stylists
+               WHERE salon_id = $1
+                 AND LOWER(BTRIM(name)) = LOWER(BTRIM($2))
+                 AND active = TRUE
+               LIMIT 1`,
+              [salonId, stylistName]
+            );
+            const stylistId = stRes.rows[0]?.id;
+            if (stylistId) {
+              await client.query(
+                `INSERT INTO service_stylists (service_id, stylist_id)
+                 VALUES ($1, $2)
+                 ON CONFLICT (service_id, stylist_id) DO NOTHING`,
+                [serviceId, stylistId]
+              );
+            }
+          }
+        }
+      }
+      if (options.deactivateMissing) {
+        const keepNames = services.slice(0, 30).map((s) => typeof s?.name === "string" ? s.name.trim().toLowerCase() : "").filter(Boolean);
+        if (keepNames.length > 0) {
+          await client.query(
+            `UPDATE services
+                SET active = FALSE, is_active = FALSE
+              WHERE salon_id = $1
+                AND COALESCE(active, is_active, TRUE) = TRUE
+                AND LOWER(BTRIM(name)) <> ALL($2::text[])`,
+            [salonId, keepNames]
+          );
+        }
+      }
+    });
+  } catch (err) {
+    if (err instanceof PgContextError) throw err;
+    console.warn("Postgres service sync warning (non-fatal):", err);
+    if (isProductionEnv()) {
+      throw err;
+    }
+  }
+}
+async function upsertPublicClientProfileInPostgres(params) {
+  const pool = getPgPool();
+  if (!pool) return { ok: false };
+  try {
+    return await withPgTransaction(createPublicFlowSalonActor(params.salonId), async (client) => {
+      const res = await client.query(
+        `SELECT upsert_public_booking_client($1, $2, $3, $4, $5) AS id`,
+        [
+          params.salonId,
+          params.generatedId,
+          params.name,
+          params.phoneE164,
+          params.preferredLang
+        ]
+      );
+      const id = res.rows[0]?.id;
+      return id ? { ok: true, clientId: id } : { ok: false };
+    });
+  } catch (err) {
+    if (err instanceof PgContextError) throw err;
+    console.warn("Postgres public client profile upsert fallback:", err);
+    return { ok: false };
+  }
+}
+async function fetchPublicClientByIdFromPostgres(salonId, clientId) {
+  if (!salonId || !clientId) return null;
+  const pool = getPgPool();
+  if (!pool) {
+    if (isPostgresConfigured()) {
+      throw new Error("PostgreSQL pool unavailable for public client lookup.");
+    }
+    return null;
+  }
+  try {
+    return await withPgTransaction(createPublicFlowSalonActor(salonId), async (client) => {
+      await setPublicFlowScopedGucs(client, { clientId });
+      const res = await client.query(
+        `SELECT id, salon_id, name,
+                COALESCE(NULLIF(phone_e164, ''), phone) AS phone,
+                COALESCE(NULLIF(preferred_lang, ''), preferred_language) AS preferred_language,
+                COALESCE(birth_day_month, birth_date, '') AS birth_day_month,
+                last_completed_visit_at,
+                COALESCE(total_visits, 0) AS total_visits
+         FROM clients
+         WHERE salon_id = $1 AND id = $2
+         LIMIT 1`,
+        [salonId, clientId]
+      );
+      if (res.rows.length === 0) return null;
+      const r = res.rows[0];
+      return {
+        id: r.id,
+        salonId: r.salon_id,
+        name: r.name,
+        phone: r.phone,
+        preferredLanguage: r.preferred_language ? normalizeClientPreferredLang(r.preferred_language, "en") : "en",
+        birthDate: r.birth_day_month || "",
+        lastCompletedVisitAt: r.last_completed_visit_at ? toIsoString(r.last_completed_visit_at) : null,
+        totalVisits: Number(r.total_visits ?? 0)
+      };
+    });
+  } catch (err) {
+    if (err instanceof PgContextError) throw err;
+    console.warn("Postgres public client lookup failed:", err);
+    throw err;
+  }
+}
+async function fetchPublicSalonConfigSnapshotFromPostgres(salonId) {
+  const pool = getPgPool();
+  if (!pool || !salonId) return null;
+  try {
+    return await withPgTransaction(createPublicFlowSalonActor(salonId), async (client) => {
+      const salonRes = await client.query(
+        `SELECT id, public_code, operating_hours
+         FROM salons
+         WHERE id = $1
+         LIMIT 1`,
+        [salonId]
+      );
+      if (salonRes.rows.length === 0) return null;
+      const sRow = salonRes.rows[0];
+      const stylistsRes = await client.query(
+        `SELECT id, name, chair_label, active
+         FROM stylists
+         WHERE salon_id = $1 AND active = TRUE
+         ORDER BY created_at ASC`,
+        [salonId]
+      );
+      const servicesRes = await client.query(
+        `SELECT sv.id, sv.name, sv.price, sv.duration_mins, sv.buffer_after_mins,
+                COALESCE(sv.active, sv.is_active, TRUE) AS active,
+                sv.translations,
+                COALESCE(
+                  array_agg(st.name) FILTER (WHERE st.name IS NOT NULL),
+                  ARRAY[]::text[]
+                ) AS eligible_stylists
+         FROM services sv
+         LEFT JOIN service_stylists ss ON ss.service_id = sv.id
+         LEFT JOIN stylists st ON st.id = ss.stylist_id AND st.active = TRUE
+         WHERE sv.salon_id = $1
+           AND COALESCE(sv.active, sv.is_active, TRUE) = TRUE
+         GROUP BY sv.id, sv.name, sv.price, sv.duration_mins, sv.buffer_after_mins, sv.active, sv.is_active, sv.translations, sv.created_at
+         ORDER BY sv.created_at ASC`,
+        [salonId]
+      );
+      const dealsRes = await client.query(
+        `SELECT id, salon_id, title, description, discount_type, discount_value,
+                service_ids::text[] AS service_ids, starts_at, expires_at, active, created_at
+         FROM deals
+         WHERE salon_id = $1
+           AND active = TRUE
+           AND expires_at > NOW()
+         ORDER BY created_at DESC`,
+        [salonId]
+      );
+      return {
+        salonId: sRow.id,
+        publicCode: sRow.public_code || "",
+        operatingHours: sRow.operating_hours && typeof sRow.operating_hours === "object" && Object.keys(sRow.operating_hours).length > 0 ? sRow.operating_hours : null,
+        stylists: stylistsRes.rows.map((r) => ({
+          id: r.id,
+          name: r.name,
+          chairLabel: r.chair_label,
+          active: Boolean(r.active)
+        })),
+        services: servicesRes.rows.map((r) => ({
+          id: r.id,
+          name: r.name,
+          price: Number(r.price ?? 0),
+          durationMins: Number(r.duration_mins ?? 35),
+          bufferAfterMins: Number(r.buffer_after_mins ?? 0),
+          active: Boolean(r.active),
+          eligibleStylists: Array.isArray(r.eligible_stylists) ? r.eligible_stylists : [],
+          translations: r.translations && typeof r.translations === "object" ? r.translations : {}
+        })),
+        deals: dealsRes.rows.map((d) => ({
+          id: d.id,
+          salonId: d.salon_id,
+          title: d.title,
+          description: d.description || "",
+          discountType: d.discount_type,
+          discountValue: Number(d.discount_value ?? 0),
+          serviceIds: Array.isArray(d.service_ids) ? d.service_ids : [],
+          startsAt: toIsoString(d.starts_at),
+          expiresAt: toIsoString(d.expires_at),
+          active: Boolean(d.active),
+          createdAt: toIsoString(d.created_at)
+        }))
+      };
+    });
+  } catch (err) {
+    if (err instanceof PgContextError) throw err;
+    console.warn("Postgres public salon config snapshot fallback:", err);
+    return null;
+  }
+}
+var REVIEW_GRACE_MINS_AFTER_END = 15;
+var REVIEW_WINDOW_DAYS = 14;
+var REVIEW_MAX_SKIPS = 2;
+var REVIEW_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+async function withPublicClientReviewScope(publicCode, clientId, fn) {
+  if (!getPgPool()) return null;
+  return await withPgTransaction(createPublicFlowLookupActor(), async (client) => {
+    await setPublicFlowScopedGucs(client, { publicCode });
+    const salonRes = await client.query(
+      "SELECT id FROM salons WHERE public_code = $1 LIMIT 1",
+      [publicCode]
+    );
+    if (salonRes.rows.length === 0) return null;
+    const salonId = salonRes.rows[0].id;
+    await narrowPublicFlowSalonContext(client, salonId);
+    await setPublicFlowScopedGucs(client, { clientId });
+    return await fn(client, salonId);
+  });
+}
+async function getPendingReviewFromPostgres(publicCode, clientId) {
+  const out = await withPublicClientReviewScope(publicCode, clientId, async (client, salonId) => {
+    const res = await client.query(
+      `WITH last_visit AS (
+         SELECT b.id, b.booking_ref, b.services_snapshot, b.stylist_id, b.ends_at
+         FROM bookings b
+         WHERE b.salon_id = $1 AND b.client_id = $2
+           AND b.status NOT IN ('CANCELED', 'NO_SHOW')
+           AND (b.status = 'COMPLETED' OR b.ends_at + ($3::int * INTERVAL '1 minute') < NOW())
+         ORDER BY b.ends_at DESC
+         LIMIT 1
+       )
+       SELECT lv.id, lv.booking_ref, lv.services_snapshot, st.name AS stylist_name, lv.ends_at,
+              s.google_review_url, s.salon_name
+       FROM last_visit lv
+       JOIN salons s ON s.id = $1
+       LEFT JOIN stylists st ON st.id = lv.stylist_id
+       LEFT JOIN reviews_log r ON r.booking_id = lv.id
+       WHERE lv.ends_at > NOW() - ($4::int * INTERVAL '1 day')
+         AND (r.id IS NULL OR (r.rated_at IS NULL AND r.didnt_visit = FALSE AND r.skip_count < $5))`,
+      [salonId, clientId, REVIEW_GRACE_MINS_AFTER_END, REVIEW_WINDOW_DAYS, REVIEW_MAX_SKIPS]
+    );
+    if (res.rows.length === 0) return null;
+    const row = res.rows[0];
+    const names = Array.isArray(row.services_snapshot) ? row.services_snapshot.map((s) => String(s?.name || "").trim()).filter(Boolean) : [];
+    return {
+      bookingId: row.id,
+      bookingRef: row.booking_ref,
+      salonName: row.salon_name,
+      serviceSummary: names.join(", "),
+      stylistName: row.stylist_name || "",
+      visitEndedAt: new Date(row.ends_at).toISOString(),
+      googleReviewUrl: row.google_review_url || ""
+    };
+  });
+  return out ?? null;
+}
+async function recordReviewResponseInPostgres(params) {
+  if (!getPgPool()) {
+    return { ok: false, statusCode: 503, error: "Database is not configured." };
+  }
+  if (!REVIEW_UUID_RE.test(params.bookingId)) {
+    return { ok: false, statusCode: 400, error: "Invalid booking." };
+  }
+  const feedback = (params.feedback || "").slice(0, 600);
+  const result = await withPublicClientReviewScope(
+    params.publicCode,
+    params.clientId,
+    async (client, salonId) => {
+      const bk = await client.query(
+        `SELECT b.id, s.google_review_url
+         FROM bookings b JOIN salons s ON s.id = b.salon_id
+         WHERE b.id = $1::uuid AND b.salon_id = $2 AND b.client_id = $3
+           AND b.status NOT IN ('CANCELED', 'NO_SHOW')
+         LIMIT 1`,
+        [params.bookingId, salonId, params.clientId]
+      );
+      if (bk.rows.length === 0) {
+        return { ok: false, statusCode: 404, error: "Visit not found." };
+      }
+      const url = bk.rows[0].google_review_url || "";
+      if (params.action === "RATE") {
+        await client.query(
+          `INSERT INTO reviews_log (salon_id, booking_id, review_url, rating, feedback_text, rated_at, didnt_visit)
+           VALUES ($1, $2::uuid, $3, $4, $5, NOW(), FALSE)
+           ON CONFLICT (booking_id) DO UPDATE
+             SET rating = EXCLUDED.rating, feedback_text = EXCLUDED.feedback_text,
+                 rated_at = NOW(), didnt_visit = FALSE, updated_at = NOW()`,
+          [salonId, params.bookingId, url, params.rating, feedback]
+        );
+      } else if (params.action === "SKIP") {
+        await client.query(
+          `INSERT INTO reviews_log (salon_id, booking_id, review_url, skip_count)
+           VALUES ($1, $2::uuid, $3, 1)
+           ON CONFLICT (booking_id) DO UPDATE
+             SET skip_count = reviews_log.skip_count + 1, updated_at = NOW()`,
+          [salonId, params.bookingId, url]
+        );
+      } else if (params.action === "DIDNT_VISIT") {
+        await client.query(
+          `INSERT INTO reviews_log (salon_id, booking_id, review_url, didnt_visit)
+           VALUES ($1, $2::uuid, $3, TRUE)
+           ON CONFLICT (booking_id) DO UPDATE SET didnt_visit = TRUE, updated_at = NOW()`,
+          [salonId, params.bookingId, url]
+        );
+      } else {
+        await client.query(
+          `INSERT INTO reviews_log (salon_id, booking_id, review_url, clicked_at)
+           VALUES ($1, $2::uuid, $3, NOW())
+           ON CONFLICT (booking_id) DO UPDATE
+             SET clicked_at = COALESCE(reviews_log.clicked_at, NOW()), updated_at = NOW()`,
+          [salonId, params.bookingId, url]
+        );
+      }
+      return { ok: true };
+    }
+  );
+  return result ?? { ok: false, statusCode: 404, error: "Salon not found." };
+}
+async function getStylistPerformanceFromPostgres(salonId, actor, period, stylistId) {
+  assertOwnerOrFounderActor(actor, salonId, "getStylistPerformance");
+  if (!getPgPool()) return null;
+  if (!["MONTHLY", "YEARLY", "LIFETIME"].includes(period)) {
+    throw new PgContextError("INVALID_CONTEXT", "Invalid stylist performance period.");
+  }
+  const selectedStylistId = stylistId?.trim() || null;
+  return await withPgTransaction(actor, async (client) => {
+    const salonRes = await client.query(
+      `SELECT timezone_iana
+       FROM salons
+       WHERE id = $1
+       LIMIT 1`,
+      [salonId]
+    );
+    if (salonRes.rows.length === 0) return null;
+    const timezone = salonRes.rows[0].timezone_iana || "Asia/Karachi";
+    const completedCte = `
+      WITH period_context AS (
+        SELECT
+          $4::text AS timezone_name,
+          CASE
+            WHEN $2::text = 'MONTHLY'
+              THEN date_trunc('month', NOW() AT TIME ZONE $4::text)
+            WHEN $2::text = 'YEARLY'
+              THEN date_trunc('year', NOW() AT TIME ZONE $4::text)
+            ELSE NULL
+          END AS local_period_start
+      ),
+      completed AS (
+        SELECT
+          b.id,
+          b.client_id,
+          b.stylist_id,
+          b.total_price,
+          b.services_snapshot
+        FROM bookings b
+        CROSS JOIN period_context p
+        WHERE b.salon_id = $1
+          AND b.status = 'COMPLETED'
+          AND COALESCE(b.completed_at, b.starts_at) <= NOW()
+          AND (
+            $2::text = 'LIFETIME'
+            OR COALESCE(b.completed_at, b.starts_at)
+              >= (p.local_period_start AT TIME ZONE p.timezone_name)
+          )
+          AND (
+            $3::text IS NULL
+            OR b.stylist_id::text = $3::text
+          )
+      )
+    `;
+    const summaryRes = await client.query(
+      `${completedCte}
+       SELECT
+         COUNT(*)::text AS completed_count,
+         COALESCE(SUM(total_price), 0)::text AS revenue,
+         COUNT(DISTINCT client_id)::text AS unique_customers,
+         (
+           SELECT COUNT(*)::text
+           FROM (
+             SELECT client_id
+             FROM completed
+             WHERE client_id IS NOT NULL
+             GROUP BY client_id
+             HAVING COUNT(*) > 1
+           ) repeat_clients
+         ) AS repeat_customers
+       FROM completed`,
+      [salonId, period, selectedStylistId, timezone]
+    );
+    const servicesRes = await client.query(
+      `${completedCte}
+       SELECT
+         BTRIM(service_item.value ->> 'name') AS name,
+         COUNT(*)::text AS service_count
+       FROM completed b
+       CROSS JOIN LATERAL jsonb_array_elements(
+         CASE
+           WHEN jsonb_typeof(b.services_snapshot) = 'array'
+             THEN b.services_snapshot
+           ELSE '[]'::jsonb
+         END
+       ) AS service_item(value)
+       WHERE NULLIF(BTRIM(service_item.value ->> 'name'), '') IS NOT NULL
+       GROUP BY BTRIM(service_item.value ->> 'name')
+       ORDER BY COUNT(*) DESC, name ASC
+       LIMIT 3`,
+      [salonId, period, selectedStylistId, timezone]
+    );
+    const summary = summaryRes.rows[0];
+    const completedCount = Number(summary?.completed_count || 0);
+    const revenue = Number(summary?.revenue || 0);
+    const uniqueCustomers = Number(summary?.unique_customers || 0);
+    const repeatCustomers = Number(summary?.repeat_customers || 0);
+    return {
+      completedCount,
+      revenue,
+      uniqueCustomers,
+      repeatCustomers,
+      repeatRate: uniqueCustomers > 0 ? Math.round(repeatCustomers / uniqueCustomers * 100) : null,
+      topServices: servicesRes.rows.map((row) => ({
+        name: row.name,
+        count: Number(row.service_count)
       }))
     };
   });
+}
+async function listReviewFeedbackFromPostgres(salonId, actor) {
+  assertOwnerOrFounderActor(actor, salonId, "listReviewFeedback");
+  if (!getPgPool()) return null;
+  return await withPgTransaction(actor, async (client) => {
+    const itemsRes = await client.query(
+      `SELECT r.booking_id, b.booking_ref, r.rating, r.feedback_text, r.rated_at,
+              c.name AS client_name, COALESCE(NULLIF(c.phone_e164, ''), c.phone) AS client_phone,
+              r.clicked_at
+       FROM reviews_log r
+       JOIN bookings b ON b.id = r.booking_id AND b.salon_id = r.salon_id
+       LEFT JOIN clients c ON c.id = b.client_id
+       WHERE r.salon_id = $1 AND r.rated_at IS NOT NULL
+       ORDER BY r.rated_at DESC
+       LIMIT 50`,
+      [salonId]
+    );
+    const sumRes = await client.query(
+      `SELECT COUNT(*)::text AS n, AVG(rating)::numeric(4,2)::text AS avg
+       FROM reviews_log WHERE salon_id = $1 AND rated_at IS NOT NULL`,
+      [salonId]
+    );
+    return {
+      items: itemsRes.rows.map((r) => ({
+        bookingId: r.booking_id,
+        bookingRef: r.booking_ref,
+        rating: Number(r.rating),
+        feedbackText: r.feedback_text || "",
+        ratedAt: new Date(r.rated_at).toISOString(),
+        clientName: r.client_name || "",
+        clientPhone: r.client_phone || "",
+        clickedGoogle: Boolean(r.clicked_at)
+      })),
+      count: Number(sumRes.rows[0]?.n || 0),
+      average: sumRes.rows[0]?.avg ? Number(sumRes.rows[0].avg) : null
+    };
+  });
+}
+async function getAllStylistPerformanceFromPostgres(salonId, actor) {
+  assertOwnerOrFounderActor(actor, salonId, "getStylistPerformance");
+  if (!getPgPool()) return null;
+  return withPgTransaction(actor, async (client) => {
+    const result = await client.query(
+      `WITH completed AS (
+      SELECT b.id,b.stylist_id,b.client_id,b.total_price,b.completed_at,b.services_snapshot FROM bookings b
+      WHERE b.salon_id=$1 AND b.status='COMPLETED'
+    ), totals AS (
+      SELECT stylist_id,COUNT(*) AS completed_bookings,COALESCE(SUM(total_price),0) AS completed_revenue,
+      COUNT(DISTINCT client_id) AS unique_customers,
+      COUNT(DISTINCT client_id) FILTER(WHERE client_id IN(SELECT client_id FROM completed x WHERE x.stylist_id=completed.stylist_id GROUP BY client_id HAVING COUNT(*)>1)) AS repeat_customers
+      FROM completed GROUP BY stylist_id
+    ), ratings AS (
+      SELECT b.stylist_id,AVG(r.rating)::numeric(4,2) AS avg_rating FROM reviews_log r JOIN bookings b ON b.id=r.booking_id
+      WHERE r.salon_id=$1 AND r.rated_at IS NOT NULL AND b.status='COMPLETED' GROUP BY b.stylist_id
+    ), svc AS (
+      SELECT c.stylist_id,COALESCE(NULLIF(BTRIM(x->>'name'),''),'Unnamed service') AS service_name,COUNT(*) AS n
+      FROM completed c CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(c.services_snapshot)='array' THEN c.services_snapshot ELSE '[]'::jsonb END) x
+      GROUP BY c.stylist_id,COALESCE(NULLIF(BTRIM(x->>'name'),''),'Unnamed service')
+    ), ranked AS (
+      SELECT *,ROW_NUMBER() OVER(PARTITION BY stylist_id ORDER BY n DESC,service_name) rn,SUM(n) OVER(PARTITION BY stylist_id) all_services FROM svc
+    )
+    SELECT st.name stylist_name,t.completed_bookings,t.completed_revenue,r.avg_rating,
+      CASE WHEN t.unique_customers>0 THEN ROUND(t.repeat_customers::numeric*100/t.unique_customers,1) END repeat_rate,
+      COALESCE((SELECT jsonb_agg(jsonb_build_object('name',q.service_name,'count',q.n,'percentage',ROUND(q.n::numeric*100/NULLIF(q.all_services,0),1)) ORDER BY q.rn)
+      FROM ranked q WHERE q.stylist_id=st.id AND q.rn<=2),'[]'::jsonb) top_services
+    FROM totals t JOIN stylists st ON st.id=t.stylist_id LEFT JOIN ratings r ON r.stylist_id=t.stylist_id ORDER BY st.name`,
+      [salonId]
+    );
+    return result.rows.map((r) => ({
+      stylistName: r.stylist_name,
+      completedBookings: Number(r.completed_bookings),
+      completedRevenue: Number(r.completed_revenue),
+      averageRating: r.avg_rating === null ? null : Number(r.avg_rating),
+      repeatCustomerRate: r.repeat_rate === null ? null : Number(r.repeat_rate),
+      topServices: Array.isArray(r.top_services) ? r.top_services : []
+    }));
+  });
+}
+async function upsertStylistBlockInPostgres(ctx, input) {
+  if (!REVIEW_UUID_RE.test(input.stylistId)) {
+    throw new Error("Invalid stylistId UUID");
+  }
+  if (input.id && !REVIEW_UUID_RE.test(input.id)) {
+    throw new Error("Invalid block id UUID");
+  }
+  return withPgTransaction(
+    {
+      role: ctx.role,
+      salonId: input.salonId,
+      userId: ctx.userId
+    },
+    async (client) => {
+      if (input.id) {
+        const updated = await client.query(
+          `UPDATE stylist_leaves
+           SET stylist_id = $3::uuid,
+               lock_type = $4,
+               starts_at = $5::timestamptz,
+               ends_at = $6::timestamptz,
+               reason = $7
+           WHERE id = $1::uuid AND salon_id = $2
+           RETURNING id`,
+          [
+            input.id,
+            input.salonId,
+            input.stylistId,
+            input.lockType,
+            input.startsAtIso,
+            input.endsAtIso,
+            input.reason
+          ]
+        );
+        if (updated.rows[0]) {
+          return { id: updated.rows[0].id };
+        }
+      }
+      const inserted = await client.query(
+        `INSERT INTO stylist_leaves (
+           salon_id, stylist_id, lock_type, starts_at, ends_at, reason
+         )
+         VALUES ($1, $2::uuid, $3, $4::timestamptz, $5::timestamptz, $6)
+         RETURNING id`,
+        [
+          input.salonId,
+          input.stylistId,
+          input.lockType,
+          input.startsAtIso,
+          input.endsAtIso,
+          input.reason
+        ]
+      );
+      return { id: inserted.rows[0].id };
+    }
+  );
+}
+async function deleteStylistBlockInPostgres(ctx, salonId, blockId) {
+  if (!REVIEW_UUID_RE.test(blockId)) {
+    return false;
+  }
+  return withPgTransaction(
+    {
+      role: ctx.role,
+      salonId,
+      userId: ctx.userId
+    },
+    async (client) => {
+      const res = await client.query(
+        `DELETE FROM stylist_leaves
+         WHERE id = $1::uuid AND salon_id = $2`,
+        [blockId, salonId]
+      );
+      return (res.rowCount ?? 0) > 0;
+    }
+  );
+}
+async function insertWalkInQueueInPostgres(ctx, input) {
+  if (input.preferredStylistId && !REVIEW_UUID_RE.test(input.preferredStylistId)) {
+    throw new Error("Invalid preferredStylistId UUID");
+  }
+  return withPgTransaction(
+    {
+      role: ctx.role,
+      salonId: input.salonId,
+      userId: ctx.userId
+    },
+    async (client) => {
+      const posRes = await client.query(
+        `SELECT COALESCE(MAX(queue_position), 0) + 1 AS next_pos
+         FROM walk_in_queue
+         WHERE salon_id = $1 AND status IN ('WAITING', 'IN_CHAIR')`,
+        [input.salonId]
+      );
+      const computedPos = typeof input.queuePosition === "number" && input.queuePosition >= 1 ? Math.floor(input.queuePosition) : Number(posRes.rows[0]?.next_pos ?? 1);
+      const inserted = await client.query(
+        `INSERT INTO walk_in_queue (
+           salon_id, client_name, client_phone, service_name,
+           preferred_stylist_id, status, queue_position
+         )
+         VALUES ($1, $2, $3, $4, $5::uuid, $6, $7)
+         RETURNING id, status, queue_position, created_at`,
+        [
+          input.salonId,
+          input.clientName,
+          input.clientPhone ?? "",
+          input.serviceName ?? "Classic Service",
+          input.preferredStylistId ?? null,
+          input.status ?? "WAITING",
+          computedPos
+        ]
+      );
+      const row = inserted.rows[0];
+      return {
+        id: row.id,
+        status: row.status,
+        queuePosition: Number(row.queue_position),
+        createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at)
+      };
+    }
+  );
+}
+async function updateWalkInQueueStatusInPostgres(ctx, salonId, itemId, status) {
+  if (!REVIEW_UUID_RE.test(itemId)) {
+    return false;
+  }
+  return withPgTransaction(
+    {
+      role: ctx.role,
+      salonId,
+      userId: ctx.userId
+    },
+    async (client) => {
+      const res = await client.query(
+        `UPDATE walk_in_queue
+         SET status = $3, updated_at = NOW()
+         WHERE id = $1::uuid AND salon_id = $2`,
+        [itemId, salonId, status]
+      );
+      return (res.rowCount ?? 0) > 0;
+    }
+  );
+}
+async function findStylistIdByNameInPostgres(ctx, salonId, stylistName) {
+  const wanted = normalizeStylistName(stylistName);
+  if (!wanted) return null;
+  return withPgTransaction(
+    {
+      role: ctx.role,
+      salonId,
+      userId: ctx.userId
+    },
+    async (client) => {
+      const res = await client.query(
+        `SELECT id, name
+         FROM stylists
+         WHERE salon_id = $1 AND active = TRUE`,
+        [salonId]
+      );
+      const hit = res.rows.find(
+        (row) => normalizeStylistName(row.name) === wanted
+      );
+      return hit ? hit.id : null;
+    }
+  );
 }
 
 // server/security.ts
@@ -2608,6 +3879,128 @@ function sanitizePhone(value, maxLength = 24) {
 function normalizePhoneDigits(phone) {
   return phone.replace(/\D/g, "");
 }
+var KNOWN_DIAL_CODES = [
+  "971",
+  "974",
+  "973",
+  "968",
+  "966",
+  "965",
+  "962",
+  "961",
+  "880",
+  "92",
+  "91",
+  "90",
+  "86",
+  "81",
+  "65",
+  "63",
+  "62",
+  "61",
+  "60",
+  "49",
+  "44",
+  "39",
+  "34",
+  "33",
+  "27",
+  "20",
+  "7",
+  "1"
+];
+function normalizePhoneToE164(value, countryCodeHint) {
+  const rawInput = typeof value === "string" ? value.trim() : "";
+  const rawDialHint = typeof countryCodeHint === "string" ? countryCodeHint.trim() : "";
+  if (rawInput && !/^\+?[0-9\s().-]+$/.test(rawInput)) {
+    return {
+      ok: false,
+      error: "Please enter a valid international phone number using digits and a country code."
+    };
+  }
+  if (!rawInput && !rawDialHint) {
+    return {
+      ok: false,
+      error: "Please select your country code and enter a valid WhatsApp number."
+    };
+  }
+  let compact = rawInput.replace(/[\s\-().]/g, "");
+  if (compact.startsWith("00")) {
+    compact = `+${compact.slice(2)}`;
+  }
+  if (rawDialHint && !compact.startsWith("+")) {
+    const cleanDialDigits = rawDialHint.replace(/\D/g, "");
+    if (!cleanDialDigits || cleanDialDigits.startsWith("0") || cleanDialDigits.length > 4) {
+      return {
+        ok: false,
+        error: "Please select a valid country code (e.g. +971, +92, +44)."
+      };
+    }
+    const localDigits = compact.replace(/\D/g, "").replace(/^0+/, "");
+    if (!localDigits) {
+      return {
+        ok: false,
+        error: "Please enter your mobile number after the country code."
+      };
+    }
+    compact = `+${cleanDialDigits}${localDigits}`;
+  }
+  if (!compact.startsWith("+")) {
+    return {
+      ok: false,
+      error: "Country code is required (e.g. +971 50 123 4567)."
+    };
+  }
+  let digits = compact.slice(1).replace(/\D/g, "");
+  let matchedDial = "";
+  if (rawDialHint) {
+    const hintDigits = rawDialHint.replace(/\D/g, "");
+    if (hintDigits && digits.startsWith(hintDigits)) {
+      matchedDial = hintDigits;
+    }
+  }
+  if (!matchedDial) {
+    matchedDial = KNOWN_DIAL_CODES.find((code) => digits.startsWith(code)) || "";
+  }
+  if (matchedDial) {
+    let national = digits.slice(matchedDial.length);
+    if (national.startsWith("0")) {
+      national = national.replace(/^0+/, "");
+    }
+    digits = `${matchedDial}${national}`;
+  }
+  if (!/^[1-9]\d{7,14}$/.test(digits)) {
+    return {
+      ok: false,
+      error: "Please enter a valid international WhatsApp number with country code (8\u201315 digits)."
+    };
+  }
+  const countryDial = matchedDial || digits.slice(0, Math.min(3, digits.length - 6));
+  const nationalNumber = matchedDial ? digits.slice(matchedDial.length) : digits.slice(countryDial.length);
+  if (nationalNumber.length < 6) {
+    return {
+      ok: false,
+      error: "Please enter your complete mobile number after the country code."
+    };
+  }
+  if (matchedDial === "92" && !/^3\d{9}$/.test(nationalNumber)) {
+    return {
+      ok: false,
+      error: "Please enter a valid Pakistani mobile number after +92."
+    };
+  }
+  return {
+    ok: true,
+    e164: `+${digits}`,
+    countryDial: `+${countryDial}`,
+    nationalNumber
+  };
+}
+function canonicalPhoneKey(phone) {
+  const res = normalizePhoneToE164(phone);
+  if (res.ok) return res.e164;
+  return (phone || "").replace(/[\s\-().]/g, "");
+}
 function maskPhoneNumber(phone) {
   const digits = normalizePhoneDigits(phone);
   if (digits.length < 4) return "\u2022\u2022\u2022";
@@ -3203,6 +4596,23 @@ var BookingLifecycleError = class extends Error {
     this.statusCode = statusCode;
   }
 };
+var DatabaseUnavailableError = class extends BookingLifecycleError {
+  constructor(message = "PostgreSQL database is unavailable. Please try again shortly.") {
+    super(503, message);
+    this.code = "DB_UNAVAILABLE";
+    this.name = "DatabaseUnavailableError";
+  }
+};
+async function fetchPersistedCustomerProfile(salonId, clientId) {
+  try {
+    return await fetchPublicClientByIdFromPostgres(salonId, clientId);
+  } catch (err) {
+    if (err instanceof PgContextError) throw err;
+    throw new DatabaseUnavailableError(
+      "Returning customer profile could not be verified from PostgreSQL. Please try again shortly."
+    );
+  }
+}
 var DEFAULT_SALON_BARBERS = ["Master Aslam", "Tariq Mehmood", "Ali Raza", "Bilal Tariq"];
 function parseTimeSlotToMinutes(slot) {
   const m = slot.trim().match(/^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?$/i);
@@ -3254,13 +4664,13 @@ var SEEDED_PUBLIC_CODES = {
   "5": "wc_6m9q3x7v2p5d"
 };
 var PLAN_QUOTAS = {
-  STARTER: { limit: 750, grace: 50 },
-  PRO: { limit: 1500, grace: 100 },
-  "PRO++": { limit: 3e3, grace: 200 },
+  STARTER: { limit: 500, grace: 50 },
+  PRO: { limit: 1e3, grace: 100 },
+  "PRO++": { limit: 2e3, grace: 200 },
   CUSTOM: { limit: 1e4, grace: 1e3 }
 };
 var META_WHATSAPP_MONTHLY_CAP = 1e3;
-var SUPPORTED_CLIENT_LANGS = /* @__PURE__ */ new Set([
+var SUPPORTED_CLIENT_LANGS2 = /* @__PURE__ */ new Set([
   "en",
   "roman_ur",
   "ur",
@@ -3272,7 +4682,7 @@ var SUPPORTED_CLIENT_LANGS = /* @__PURE__ */ new Set([
   "es"
 ]);
 function sanitizeClientLang(val, fallback = "en") {
-  if (typeof val === "string" && SUPPORTED_CLIENT_LANGS.has(val)) {
+  if (typeof val === "string" && SUPPORTED_CLIENT_LANGS2.has(val)) {
     return val;
   }
   return fallback;
@@ -4147,13 +5557,26 @@ async function resolveSalonIdByPublicCodeAsync(publicCode) {
   if (!clean || !clean.startsWith("wc_")) {
     return null;
   }
-  const localMatch = resolveSalonIdByPublicCode(clean);
-  if (localMatch) return localMatch;
-  const pgSalon = await findSalonByPublicCodeInPostgres(clean);
+  if (!isPostgresConfigured()) {
+    return resolveSalonIdByPublicCode(clean);
+  }
+  let pgSalon;
+  try {
+    pgSalon = await findSalonByPublicCodeInPostgres(clean);
+  } catch (err) {
+    if (err instanceof PgContextError) {
+      throw err;
+    }
+    throw new DatabaseUnavailableError(
+      "Salon booking record could not be verified in database. Please try again shortly."
+    );
+  }
   if (!pgSalon) return null;
   const store = ensureStoreLoaded();
   const existingByCode = Object.values(store.settingsBySalon).find((s) => s.publicCode === clean);
-  if (existingByCode) return existingByCode.salonId;
+  if (existingByCode && existingByCode.salonId === pgSalon.id) {
+    return existingByCode.salonId;
+  }
   const hydratedId = pgSalon.id;
   const tier = pgSalon.planTier === "STARTER" || pgSalon.planTier === "PRO" || pgSalon.planTier === "PRO++" || pgSalon.planTier === "CUSTOM" ? pgSalon.planTier : "PRO++";
   const billingStatus = pgSalon.billingStatus === "PENDING_ACTIVATION" || pgSalon.billingStatus === "PAST_DUE" || pgSalon.billingStatus === "SUSPENDED" ? pgSalon.billingStatus : "ACTIVE";
@@ -4319,7 +5742,8 @@ async function syncSalonSettingsToPostgres(settings, actor) {
       billingStatus: settings.billingStatus,
       address: settings.address,
       googleMapsUrl: settings.googleMapsUrl,
-      googleReviewUrl: settings.googleReviewUrl
+      googleReviewUrl: settings.googleReviewUrl,
+      operatingHours: settings.operatingHours ? { ...settings.operatingHours } : void 0
     },
     actor
   );
@@ -4426,7 +5850,7 @@ function appendLog(salonId, entry) {
 }
 function getSalonBarbers(salonId) {
   const store = ensureStoreLoaded();
-  if (!store.barbersBySalon[salonId] || store.barbersBySalon[salonId].length === 0) {
+  if (!store.barbersBySalon[salonId]) {
     store.barbersBySalon[salonId] = [...DEFAULT_SALON_BARBERS];
   }
   return store.barbersBySalon[salonId];
@@ -4435,10 +5859,8 @@ function syncSalonBarbers(salonId, barbers) {
   const store = ensureStoreLoaded();
   ensureSalonExists(salonId);
   const cleaned = barbers.map((b) => sanitizePlainText(b, 60)).filter(Boolean).slice(0, 30);
-  if (cleaned.length > 0) {
-    store.barbersBySalon[salonId] = cleaned;
-    persistStore();
-  }
+  store.barbersBySalon[salonId] = cleaned;
+  persistStore();
   return getSalonConciergeState(salonId);
 }
 function setCounterSleepState(salonId, sleeping) {
@@ -4450,7 +5872,51 @@ function setCounterSleepState(salonId, sleeping) {
   persistStore();
   return getSalonConciergeState(salonId);
 }
-function addChairLock(salonId, input) {
+var PIECE3_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function isPiece3Uuid(value) {
+  return PIECE3_UUID_RE.test(String(value || ""));
+}
+async function syncPiece3Postgres(salonId, actor, write) {
+  if (!isPostgresConfigured()) {
+    if (process.env.NODE_ENV === "production") {
+      throw new DatabaseUnavailableError(
+        "Database is not configured. Chair locks, leaves and the walk-in queue cannot be saved without persistent storage."
+      );
+    }
+    return null;
+  }
+  if (!actor) {
+    throw new BookingLifecycleError(
+      403,
+      "Chair locks, leaves and the walk-in queue require an authenticated salon owner or founder."
+    );
+  }
+  const normalized = validatePgActorContext(actor);
+  if (normalized.role !== "SALON_OWNER" && normalized.role !== "FOUNDER") {
+    throw new PgContextError(
+      "PRIVILEGE_ESCALATION",
+      "Only salon owners or founders can change chair locks, leaves and the walk-in queue."
+    );
+  }
+  if (normalized.role === "SALON_OWNER" && normalized.salonId !== salonId) {
+    throw new PgContextError(
+      "FORBIDDEN_TENANT",
+      "Salon owners cannot modify another salon."
+    );
+  }
+  const value = await write({
+    role: normalized.role,
+    salonId,
+    userId: normalized.userId
+  });
+  return { value };
+}
+function salonLocalMinutesToUtcIso(dateStr, minutesOfDay, offsetHours) {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const ms = Date.UTC(y, m - 1, d, 0, 0, 0) + minutesOfDay * 6e4 - offsetHours * 36e5;
+  return new Date(ms).toISOString();
+}
+async function addChairLock(salonId, input, actor) {
   const store = ensureStoreLoaded();
   const settings = ensureSalonExists(salonId);
   const cleanBarber = sanitizePlainText(input.barberName, 60) || "Master Barber";
@@ -4460,7 +5926,45 @@ function addChairLock(salonId, input) {
   const cleanTranscript = input.transcript ? sanitizePlainText(input.transcript, 300) : void 0;
   const durationMins = clampInteger(input.durationMins, 5, 480, 30);
   const startMinutes = clampInteger(input.startMinutes, 0, 1440, 0);
-  const endMinutes = clampInteger(input.endMinutes, 0, 1920, startMinutes + durationMins);
+  const endMinutes = clampInteger(
+    input.endMinutes,
+    0,
+    1920,
+    startMinutes + durationMins
+  );
+  const pgBlock = await syncPiece3Postgres(salonId, actor, async (ctx) => {
+    const stylistId = await findStylistIdByNameInPostgres(
+      ctx,
+      salonId,
+      cleanBarber
+    );
+    if (!stylistId) {
+      throw new BookingLifecycleError(
+        400,
+        `Stylist "${cleanBarber}" is not in this salon's active stylist list.`
+      );
+    }
+    const todayLocal = getSalonLocalDateParts(
+      settings.timezoneOffsetHours
+    ).dateStr;
+    const endMin = endMinutes > startMinutes ? endMinutes : startMinutes + durationMins;
+    return upsertStylistBlockInPostgres(ctx, {
+      salonId,
+      stylistId,
+      lockType: "CHAIR_LOCK",
+      startsAtIso: salonLocalMinutesToUtcIso(
+        todayLocal,
+        startMinutes,
+        settings.timezoneOffsetHours
+      ),
+      endsAtIso: salonLocalMinutesToUtcIso(
+        todayLocal,
+        endMin,
+        settings.timezoneOffsetHours
+      ),
+      reason: input.source === "VOICE" ? "Walk-In (voice lock)" : "Walk-In (chair busy)"
+    });
+  });
   if (Array.isArray(input.barbers) && input.barbers.length > 0) {
     const cleanBarbers = input.barbers.map((b) => sanitizePlainText(b, 60)).filter(Boolean).slice(0, 30);
     if (cleanBarbers.length > 0) {
@@ -4468,7 +5972,7 @@ function addChairLock(salonId, input) {
     }
   }
   const lock = {
-    id: `LCK-${Date.now().toString().slice(-4)}-${Math.random().toString(36).slice(2, 4).toUpperCase()}`,
+    id: pgBlock ? pgBlock.value.id : `LCK-${Date.now().toString().slice(-4)}-${Math.random().toString(36).slice(2, 4).toUpperCase()}`,
     salonId,
     barberName: cleanBarber,
     chairLabel: cleanChair,
@@ -4506,12 +6010,22 @@ function addChairLock(salonId, input) {
   };
   store.appointments.unshift(lockAppt);
   persistStore();
-  return { lock, state: getSalonConciergeState(salonId) };
+  return {
+    lock,
+    state: getSalonConciergeState(salonId)
+  };
 }
-function removeChairLock(salonId, lockId) {
+async function removeChairLock(salonId, lockId, actor) {
+  if (isPiece3Uuid(lockId)) {
+    await syncPiece3Postgres(
+      salonId,
+      actor,
+      (ctx) => deleteStylistBlockInPostgres(ctx, salonId, lockId)
+    );
+  }
   const store = ensureStoreLoaded();
   store.chairLocks = store.chairLocks.filter(
-    (l) => !(l.salonId === salonId && l.id === lockId)
+    (lock) => !(lock.salonId === salonId && lock.id === lockId)
   );
   persistStore();
   return getSalonConciergeState(salonId);
@@ -4525,7 +6039,7 @@ function isBarberBusyAtWindow(salonId, barberName, startMinutes, durationMins = 
   const normTarget = barberName.toLowerCase();
   if (demoBusyBarber) {
     const normDemo = demoBusyBarber.trim().toLowerCase();
-    const matchesDemoBarber = normDemo === normTarget || normTarget.includes(normDemo) || normDemo.includes(normTarget.split(" ")[0]);
+    const matchesDemoBarber = sameStylist(normDemo, normTarget);
     if (matchesDemoBarber) {
       if (!demoBusyTimeSlot) {
         return {
@@ -4548,7 +6062,7 @@ function isBarberBusyAtWindow(salonId, barberName, startMinutes, durationMins = 
     if (lock.salonId !== salonId) continue;
     const lockDateStr = getIsoLocalDateStr(lock.createdAt, settings.timezoneOffsetHours) || todayDateStr;
     if (lockDateStr !== resolvedTargetDate) continue;
-    if (lock.barberName.toLowerCase() === normTarget || lock.barberName.toLowerCase().includes(normTarget) || normTarget.includes(lock.barberName.toLowerCase().split(" ")[0])) {
+    if (sameStylist(lock.barberName, normTarget)) {
       if (startMinutes < lock.endMinutes && endMinutes > lock.startMinutes) {
         return {
           busy: true,
@@ -4560,14 +6074,15 @@ function isBarberBusyAtWindow(salonId, barberName, startMinutes, durationMins = 
   }
   for (const lv of store.stylistLeaves || []) {
     if (lv.salonId !== salonId) continue;
-    if (lv.date !== resolvedTargetDate) continue;
+    const leaveStartDate = lv.startDate || lv.date, leaveEndDate = lv.endDate || lv.date;
+    if (resolvedTargetDate < leaveStartDate || resolvedTargetDate > leaveEndDate) continue;
     const normLeaveStylist = lv.stylistName.toLowerCase();
-    if (normLeaveStylist === normTarget || normLeaveStylist.includes(normTarget) || normTarget.includes(normLeaveStylist.split(" ")[0])) {
+    if (sameStylist(normLeaveStylist, normTarget)) {
       if (lv.fullDay !== false && !lv.startTime && !lv.endTime) {
         return {
           busy: true,
           busyUntilMinutes: 1440,
-          reason: lv.reason || "Stylist on Leave"
+          reason: lv.reason ? `Stylist on Leave: ${lv.reason}` : "Stylist on Leave"
         };
       }
       const lvStart = lv.startTime ? parseTimeSlotToMinutes(lv.startTime) : 0;
@@ -4576,7 +6091,7 @@ function isBarberBusyAtWindow(salonId, barberName, startMinutes, durationMins = 
         return {
           busy: true,
           busyUntilMinutes: lvEnd,
-          reason: lv.reason || `On Leave (${lv.startTime}\u2013${lv.endTime})`
+          reason: lv.reason ? `Stylist on Leave: ${lv.reason}` : `On Leave (${lv.startTime}\u2013${lv.endTime})`
         };
       }
     }
@@ -4587,7 +6102,7 @@ function isBarberBusyAtWindow(salonId, barberName, startMinutes, durationMins = 
     }
     const apptDateStr = appt.appointmentDate || getIsoLocalDateStr(appt.scheduledForIso, settings.timezoneOffsetHours) || todayDateStr;
     if (apptDateStr !== resolvedTargetDate) continue;
-    if (appt.barberName.toLowerCase() === normTarget || appt.barberName.toLowerCase().includes(normTarget) || normTarget.includes(appt.barberName.toLowerCase().split(" ")[0])) {
+    if (sameStylist(appt.barberName, normTarget)) {
       const apptStart = parseTimeSlotToMinutes(appt.timeSlot);
       if (apptStart >= 0) {
         const apptEnd = apptStart + (appt.durationMins || 35);
@@ -4708,6 +6223,11 @@ async function updateRetentionSettings(salonId, patch, actor) {
     eligibleStylists: Array.isArray(svc?.eligibleStylists) ? svc.eligibleStylists.map((st) => sanitizePlainText(st, 60)).filter(Boolean).slice(0, 20) : void 0,
     active: svc?.active !== false
   })).filter((s) => Boolean(s.name)) : void 0;
+  if (cleanServices && cleanServices.length > 0) {
+    await attachServiceTranslations(cleanServices, current.enabledServices || [], {
+      hasDictionaryTranslation: serviceNameFullyInDictionary
+    });
+  }
   const cleanOperatingHours = patch.operatingHours ? {
     monThuOpen: sanitizePlainText(patch.operatingHours.monThuOpen, 20) || current.operatingHours?.monThuOpen || "11:00 AM",
     monThuClose: sanitizePlainText(patch.operatingHours.monThuClose, 20) || current.operatingHours?.monThuClose || "11:00 PM",
@@ -4783,30 +6303,70 @@ async function updateRetentionSettings(salonId, patch, actor) {
   }
   store.settingsBySalon[salonId] = updated;
   await syncSalonSettingsToPostgres(updated, actor);
+  if (cleanServices && cleanServices.length > 0) {
+    await syncSalonServicesInPostgres(
+      salonId,
+      enrichServicesWithTranslations(updated.enabledServices || []),
+      actor,
+      { deactivateMissing: true }
+    );
+  }
   persistStore(salonId);
   return getSalonConciergeState(salonId);
 }
-function addWalkInQueueItem(salonId, input) {
+var WALK_IN_STATUS_TO_POSTGRES = {
+  WAITING: "WAITING",
+  NOTIFIED: "WAITING",
+  // the database has no "notified" state
+  SEATED: "IN_CHAIR"
+};
+async function addWalkInQueueItem(salonId, input, actor) {
   const store = ensureStoreLoaded();
   ensureSalonExists(salonId);
   const barbers = getSalonBarbers(salonId);
+  const clientName = sanitizePlainText(input.clientName, 80) || "Walk-In Guest";
+  const phone = sanitizePhone(input.phone || "") || "";
+  const service = sanitizePlainText(input.service, 100) || "Express Service";
+  const assignedStaff = sanitizePlainText(input.assignedStaff, 60) || barbers[0] || "Next Available";
+  const etaMinutes = clampInteger(input.etaMinutes ?? 15, 5, 180, 15);
+  const pgResult = await syncPiece3Postgres(salonId, actor, async (ctx) => {
+    let preferredStylistId = null;
+    if (assignedStaff && assignedStaff !== "Next Available") {
+      preferredStylistId = await findStylistIdByNameInPostgres(ctx, salonId, assignedStaff);
+    }
+    return insertWalkInQueueInPostgres(ctx, {
+      salonId,
+      clientName,
+      clientPhone: phone,
+      serviceName: service,
+      preferredStylistId,
+      status: "WAITING"
+    });
+  });
   const item = {
-    id: `wq-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 4)}`,
+    id: pgResult ? pgResult.value.id : `wq-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 4)}`,
     salonId,
-    clientName: sanitizePlainText(input.clientName, 80) || "Walk-In Guest",
-    phone: sanitizePhone(input.phone || "") || "",
-    service: sanitizePlainText(input.service, 100) || "Express Service",
-    assignedStaff: sanitizePlainText(input.assignedStaff, 60) || barbers[0] || "Next Available",
-    etaMinutes: clampInteger(input.etaMinutes ?? 15, 5, 180, 15),
-    status: "WAITING",
-    createdAt: (/* @__PURE__ */ new Date()).toISOString()
+    clientName,
+    phone,
+    service,
+    assignedStaff,
+    etaMinutes,
+    status: pgResult ? pgResult.value.status === "IN_CHAIR" ? "SEATED" : "WAITING" : "WAITING",
+    createdAt: pgResult ? pgResult.value.createdAt : (/* @__PURE__ */ new Date()).toISOString()
   };
   store.walkInQueue.unshift(item);
   store.walkInQueue = store.walkInQueue.slice(0, 60);
   persistStore();
   return getSalonConciergeState(salonId);
 }
-function updateWalkInQueueStatus(salonId, itemId, status) {
+async function updateWalkInQueueStatus(salonId, itemId, status, actor) {
+  if (isPiece3Uuid(itemId)) {
+    await syncPiece3Postgres(
+      salonId,
+      actor,
+      (ctx) => updateWalkInQueueStatusInPostgres(ctx, salonId, itemId, WALK_IN_STATUS_TO_POSTGRES[status])
+    );
+  }
   const store = ensureStoreLoaded();
   const target = store.walkInQueue.find((w) => w.salonId === salonId && w.id === itemId);
   if (target) {
@@ -4908,17 +6468,38 @@ function listSalonsForAgent(agentId, isFounder = false) {
 function upsertClientProfile(salonId, input) {
   const store = ensureStoreLoaded();
   ensureSalonExists(salonId);
-  const cleanPhone = sanitizePhone(input.phone);
-  const normPhone = cleanPhone.replace(/\s+/g, "");
+  const e164Res = normalizePhoneToE164(input.phone);
+  const cleanPhone = e164Res.ok ? e164Res.e164 : sanitizePhone(input.phone);
+  const phoneKey = canonicalPhoneKey(cleanPhone);
   const cleanName = sanitizePlainText(input.name, 80);
   const cleanBirthDate = input.birthDate !== void 0 ? sanitizeBirthDate(input.birthDate) : void 0;
-  const validLang = input.preferredLanguage === "en" || input.preferredLanguage === "roman_ur" || input.preferredLanguage === "ur" || input.preferredLanguage === "ar" ? input.preferredLanguage : input.preferredLanguage === null ? null : void 0;
-  let existing = store.clients.find(
-    (c) => c.salonId === salonId && c.phone.replace(/\s+/g, "") === normPhone
+  const validLang = input.preferredLanguage === "en" || input.preferredLanguage === "roman_ur" || input.preferredLanguage === "ur" || input.preferredLanguage === "ar" || input.preferredLanguage === "it" || input.preferredLanguage === "ru" || input.preferredLanguage === "fr" || input.preferredLanguage === "de" || input.preferredLanguage === "es" ? input.preferredLanguage : input.preferredLanguage === null ? null : void 0;
+  const phoneMatches = store.clients.filter(
+    (c) => c.salonId === salonId && canonicalPhoneKey(c.phone) === phoneKey
   );
+  let existing = input.forcedClientId ? store.clients.find((c) => c.salonId === salonId && c.id === input.forcedClientId) : void 0;
+  existing ||= phoneMatches[0];
+  if (existing && input.forcedClientId) {
+    const staleIds = phoneMatches.filter((c) => c !== existing && c.id !== input.forcedClientId).map((c) => c.id);
+    if (existing.id !== input.forcedClientId) {
+      staleIds.push(existing.id);
+      existing.id = input.forcedClientId;
+    }
+    if (staleIds.length > 0) {
+      const staleIdSet = new Set(staleIds);
+      store.clients = store.clients.filter(
+        (c) => c.salonId !== salonId || !staleIdSet.has(c.id)
+      );
+      for (const appointment of store.appointments) {
+        if (appointment.salonId === salonId && staleIdSet.has(appointment.clientId)) {
+          appointment.clientId = input.forcedClientId;
+        }
+      }
+    }
+  }
   if (!existing) {
     existing = {
-      id: `cli-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: input.forcedClientId || `cli-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       salonId,
       name: cleanName || "Salon Client",
       phone: cleanPhone,
@@ -4937,6 +6518,7 @@ function upsertClientProfile(salonId, input) {
     };
     store.clients.unshift(existing);
   } else {
+    if (e164Res.ok) existing.phone = e164Res.e164;
     if (cleanName) existing.name = cleanName;
     if (cleanBirthDate !== void 0) existing.birthDate = cleanBirthDate;
     if (validLang !== void 0) {
@@ -4950,33 +6532,71 @@ function upsertClientProfile(salonId, input) {
   persistStore(salonId);
   return existing;
 }
-function addStylistLeave(salonId, input) {
+async function addStylistLeave(salonId, input, actor) {
   const store = ensureStoreLoaded();
-  ensureSalonExists(salonId);
+  const settings = ensureSalonExists(salonId);
   const cleanStylist = sanitizePlainText(input.stylistName, 60);
-  const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(input.date || "") ? input.date : "";
-  if (!cleanStylist || !cleanDate) {
-    throw new Error("Stylist name and YYYY-MM-DD date are required.");
-  }
+  const requestedStartDate = input.startDate || input.date || "", requestedEndDate = input.endDate || requestedStartDate;
+  const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(requestedStartDate) ? requestedStartDate : "";
+  const cleanEndDate = /^\d{4}-\d{2}-\d{2}$/.test(requestedEndDate) ? requestedEndDate : "";
+  if (!cleanStylist || !cleanDate || !cleanEndDate || cleanEndDate < cleanDate) throw new Error("Stylist name and a valid inclusive YYYY-MM-DD leave date range are required.");
+  const fullDay = input.fullDay !== false && !(input.startTime && input.endTime);
+  const cleanStartTime = input.startTime ? sanitizePlainText(input.startTime, 20) : void 0;
+  const cleanEndTime = input.endTime ? sanitizePlainText(input.endTime, 20) : void 0;
+  const cleanReason = input.reason ? sanitizePlainText(input.reason, 120) : "Scheduled Off / Leave";
+  const pgBlock = await syncPiece3Postgres(salonId, actor, async (ctx) => {
+    const startMin = fullDay ? 0 : parseTimeSlotToMinutes(cleanStartTime || "");
+    const endMin = fullDay ? 1440 : parseTimeSlotToMinutes(cleanEndTime || "");
+    if (startMin < 0 || endMin <= startMin) {
+      throw new Error("Leave start and end times are not valid.");
+    }
+    const stylistId = await findStylistIdByNameInPostgres(ctx, salonId, cleanStylist);
+    if (!stylistId) {
+      throw new BookingLifecycleError(
+        400,
+        `Stylist "${cleanStylist}" is not in this salon's stylist list, so the leave cannot block them.`
+      );
+    }
+    return upsertStylistBlockInPostgres(ctx, {
+      salonId,
+      stylistId,
+      lockType: "LEAVE",
+      startsAtIso: salonLocalMinutesToUtcIso(cleanDate, startMin, settings.timezoneOffsetHours),
+      endsAtIso: salonLocalMinutesToUtcIso(cleanEndDate, endMin, settings.timezoneOffsetHours),
+      reason: cleanReason
+    });
+  });
   const lv = {
-    id: `lv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+    id: pgBlock ? pgBlock.value.id : `lv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
     salonId,
     stylistName: cleanStylist,
     date: cleanDate,
-    startTime: input.startTime ? sanitizePlainText(input.startTime, 20) : void 0,
-    endTime: input.endTime ? sanitizePlainText(input.endTime, 20) : void 0,
-    fullDay: input.fullDay !== false && !(input.startTime && input.endTime),
-    reason: input.reason ? sanitizePlainText(input.reason, 120) : "Scheduled Off / Leave",
+    startDate: cleanDate,
+    endDate: cleanEndDate,
+    startTime: cleanStartTime,
+    endTime: cleanEndTime,
+    fullDay,
+    reason: cleanReason,
     createdAt: (/* @__PURE__ */ new Date()).toISOString()
   };
-  store.stylistLeaves = [lv, ...store.stylistLeaves || []].slice(0, 200);
+  store.stylistLeaves = [
+    lv,
+    ...store.stylistLeaves || []
+  ].slice(0, 200);
   persistStore(salonId);
   return getSalonConciergeState(salonId);
 }
-function removeStylistLeave(salonId, leaveId) {
+async function removeStylistLeave(salonId, leaveId, actor) {
   const store = ensureStoreLoaded();
+  if (PIECE3_UUID_RE.test(leaveId)) {
+    await syncPiece3Postgres(
+      salonId,
+      actor,
+      async (ctx) => deleteStylistBlockInPostgres(ctx, salonId, leaveId)
+    );
+  }
   store.stylistLeaves = (store.stylistLeaves || []).filter(
-    (lv) => !(lv.salonId === salonId && lv.id === leaveId)
+    (leave) => !(leave.salonId === salonId && leave.id === leaveId)
   );
   persistStore(salonId);
   return getSalonConciergeState(salonId);
@@ -5029,39 +6649,118 @@ function getRetentionOpportunities(salonId) {
   }
   return opportunities;
 }
-function saveFirstTimeClientProfile(publicCode, input) {
-  const salonId = resolveSalonIdByPublicCode(publicCode);
+async function saveFirstTimeClientProfileAsync(publicCode, input) {
+  let salonId = null;
+  try {
+    salonId = await resolveSalonIdByPublicCodeAsync(publicCode);
+  } catch (err) {
+    if (err instanceof BookingLifecycleError) {
+      return { ok: false, statusCode: err.statusCode, error: err.message };
+    }
+    return {
+      ok: false,
+      statusCode: 503,
+      error: "Salon booking record could not be verified in database. Please try again shortly."
+    };
+  }
   if (!salonId) {
     return { ok: false, statusCode: 404, error: "Salon booking link not found." };
   }
   const settings = ensureSalonExists(salonId);
   const cleanName = sanitizePlainText(input.name, 80);
-  const cleanPhone = sanitizePhone(input.phone);
   if (!cleanName || cleanName.length < 2) {
     return { ok: false, statusCode: 400, error: "Please enter your complete full name." };
   }
-  if (!cleanPhone || cleanPhone.replace(/\D/g, "").length < 6) {
-    return { ok: false, statusCode: 400, error: "Please enter a valid mobile number." };
+  const normalizedPhone = normalizePhoneToE164(input.phone, input.countryCode);
+  if (!normalizedPhone.ok) {
+    return { ok: false, statusCode: 400, error: normalizedPhone.error };
   }
+  const cleanPhone = normalizedPhone.e164;
   const validLang = sanitizeClientLang(input.preferredLanguage, "en");
+  const candidateId = `cli-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  let authoritativeClientId;
+  if (isPostgresConfigured()) {
+    let pgRes;
+    try {
+      pgRes = await upsertPublicClientProfileInPostgres({
+        salonId,
+        generatedId: candidateId,
+        name: cleanName,
+        phoneE164: cleanPhone,
+        preferredLang: validLang
+      });
+    } catch {
+      return {
+        ok: false,
+        statusCode: 503,
+        error: "Could not save your profile to the database. Please try again shortly."
+      };
+    }
+    if (!pgRes.ok || !pgRes.clientId) {
+      return {
+        ok: false,
+        statusCode: 503,
+        error: "Could not save your profile to the database. Please try again shortly."
+      };
+    }
+    authoritativeClientId = pgRes.clientId;
+  } else if (process.env.NODE_ENV === "production") {
+    return {
+      ok: false,
+      statusCode: 503,
+      error: "Database is not configured. Profile cannot be saved without persistent storage."
+    };
+  }
   const client = upsertClientProfile(salonId, {
     name: cleanName,
     phone: cleanPhone,
     preferredLanguage: validLang,
-    marketingOptIn: Boolean(input.marketingOptIn)
+    marketingOptIn: Boolean(input.marketingOptIn),
+    forcedClientId: authoritativeClientId || candidateId
   });
   const cookieToken = signCustomerRecognizeToken({
     salonId,
     publicCode: settings.publicCode,
     clientId: client.id
   });
+  const personalReturningShareUrl = `/s/${encodeURIComponent(settings.publicCode)}?c=${encodeURIComponent(cookieToken)}`;
   const availableLanguages = getConfiguredLanguageChoices(settings, client.phone);
+  let whatsappLinkAutoSent = false;
+  const metaToken = (process.env.META_WA_ACCESS_TOKEN || "").trim();
+  const metaPhoneNumberId = (settings.metaPhoneNumberId || "").trim();
+  if (settings.whatsappAddonEnabled && metaToken && metaPhoneNumberId) {
+    try {
+      const publicOrigin = (process.env.PUBLIC_APP_URL || "").replace(/\/+$/, "");
+      const linkToSend = publicOrigin ? `${publicOrigin}${personalReturningShareUrl}` : personalReturningShareUrl;
+      const waResp = await fetch(
+        `https://graph.facebook.com/v19.0/${encodeURIComponent(metaPhoneNumberId)}/messages`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${metaToken}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            messaging_product: "whatsapp",
+            to: cleanPhone.replace(/^\+/, ""),
+            type: "text",
+            text: {
+              body: `${settings.salonName}: Save your personal 2-tap booking link (no app install required): ${linkToSend}`
+            }
+          })
+        }
+      );
+      whatsappLinkAutoSent = waResp.ok;
+    } catch {
+      whatsappLinkAutoSent = false;
+    }
+  }
   return {
     ok: true,
     salonId,
     publicCode: settings.publicCode,
     cookieToken,
-    personalReturningShareUrl: `/s/${encodeURIComponent(settings.publicCode)}?c=${encodeURIComponent(cookieToken)}`,
+    personalReturningShareUrl,
     availableLanguages,
     returningClient: {
       clientId: client.id,
@@ -5072,7 +6771,8 @@ function saveFirstTimeClientProfile(publicCode, input) {
       lastServiceIds: Array.isArray(client.lastServiceIds) ? client.lastServiceIds : [],
       lastBarberName: client.lastBarberName || null,
       marketingOptIn: Boolean(client.marketingOptIn)
-    }
+    },
+    whatsappLinkAutoSent
   };
 }
 function assertOwnerOrFounderConciergeActor(actor, salonId, operation) {
@@ -5139,7 +6839,7 @@ function mapPgBookingToConciergeAppointment(rec, tzOffsetHours) {
     idempotencyKey: rec.idempotencyKey,
     proofHash: rec.proofHash,
     sourceType: rec.source || "WEB_LINK",
-    status: rec.status === "NO_SHOW" ? "CANCELED" : rec.status,
+    status: rec.status,
     canceled: rec.status === "CANCELED",
     scheduledForIso: rec.startsAtIso,
     completedAt: rec.completedAtIso,
@@ -5195,7 +6895,7 @@ function mapPgBookingToManagementPayload(rec) {
     durationMins: rec.totalDurationMins || 35,
     totalPrice: rec.totalPrice,
     currencySymbol: rec.currencySymbol || settings.currencySymbol,
-    status: rec.status === "NO_SHOW" ? "CANCELED" : rec.status,
+    status: rec.status,
     address,
     googleMapsUrl,
     // Neutral review URL revealed STRICTLY when appointment is COMPLETED (no star-rating gating!)
@@ -5258,17 +6958,33 @@ async function updateAppointmentStatus(salonId, bookingId, nextStatus, actor) {
   if (!appt) {
     return { ok: false, statusCode: 404, error: "Appointment not found for this salon." };
   }
-  if (appt.status === "COMPLETED" && nextStatus !== "COMPLETED") {
+  if (appt.status === "COMPLETED" && nextStatus !== "COMPLETED" && nextStatus !== "NO_SHOW") {
     return { ok: false, statusCode: 409, error: `Completed appointments cannot transition to ${nextStatus}.` };
+  }
+  if (nextStatus === "NO_SHOW" && appt.status !== "COMPLETED") {
+    return { ok: false, statusCode: 409, error: "Only completed appointments can be corrected to Not Visited." };
   }
   if (appt.status === "CANCELED" && nextStatus !== "CANCELED") {
     return { ok: false, statusCode: 409, error: "Canceled appointments cannot be reopened." };
+  }
+  if (appt.status === "NO_SHOW") {
+    return { ok: false, statusCode: 409, error: "No-show appointments cannot transition." };
   }
   appt.status = nextStatus;
   if (nextStatus === "CANCELED") {
     appt.canceled = true;
     store.chairLocks = store.chairLocks.filter((l) => !(l.salonId === salonId && l.id === bookingId));
     appendBookingAudit(salonId, bookingId, "OWNER", "CANCELED", "Marked canceled by salon owner (quota unchanged).");
+  } else if (nextStatus === "NO_SHOW") {
+    appt.canceled = false;
+    const client = store.clients.find((c) => c.id === appt.clientId);
+    if (client) {
+      client.totalVisits = Math.max(0, (client.totalVisits || 0) - 1);
+      const previousCompletedVisits = store.appointments.filter((item) => item.salonId === salonId && item.clientId === appt.clientId && item.id !== bookingId && item.status === "COMPLETED" && item.completedAt).map((item) => item.completedAt).sort((a, b) => new Date(b).getTime() - new Date(a).getTime());
+      client.lastCompletedVisitAt = previousCompletedVisits[0] || null;
+    }
+    store.chairLocks = store.chairLocks.filter((l) => !(l.salonId === salonId && l.id === bookingId));
+    appendBookingAudit(salonId, bookingId, "OWNER", "NO_SHOW", "Corrected automatically completed appointment to not visited (booking history and quota retained; visit count reversed).");
   } else if (nextStatus === "COMPLETED") {
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
     appt.completedAt = nowIso;
@@ -5562,8 +7278,9 @@ function processWhatsAppWebhook(payload) {
   const cleanClientName = payload.clientName ? sanitizePlainText(payload.clientName, 80) : void 0;
   const raw = sanitizePlainText(payload.messageText, 500);
   const lower = raw.toLowerCase();
+  const cleanPhoneKey = canonicalPhoneKey(cleanPhone);
   let client = store.clients.find(
-    (c) => c.salonId === payload.salonId && c.phone.replace(/\s+/g, "") === cleanPhone.replace(/\s+/g, "")
+    (c) => c.salonId === payload.salonId && canonicalPhoneKey(c.phone) === cleanPhoneKey
   );
   if (!client) {
     client = upsertClientProfile(payload.salonId, {
@@ -6607,6 +8324,10 @@ function localizeServiceName(name, lang) {
   }
   return out;
 }
+function serviceNameFullyInDictionary(name) {
+  const latin = /[A-Za-z]/;
+  return !latin.test(localizeServiceName(name, "ur")) && !latin.test(localizeServiceName(name, "ar"));
+}
 function enrichServicesWithTranslations(services) {
   return services.map((s) => ({
     ...s,
@@ -6986,6 +8707,36 @@ function getPublicDealPayload(salonCode, dealId) {
     defaultLanguage: settings.defaultLang || "en"
   };
 }
+function mergeOperatingHours(baseHours, overrideHours) {
+  const base = {
+    ...DEFAULT_SALON_OPERATING_HOURS,
+    ...baseHours || {}
+  };
+  if (!overrideHours || typeof overrideHours !== "object") {
+    return base;
+  }
+  const pickStr = (key, fallback) => {
+    const val = overrideHours[key];
+    return typeof val === "string" && val.trim().length > 0 ? val.trim() : fallback;
+  };
+  const pickBool = (key, fallback) => {
+    const val = overrideHours[key];
+    return typeof val === "boolean" ? val : fallback;
+  };
+  return {
+    monThuOpen: pickStr("monThuOpen", base.monThuOpen),
+    monThuClose: pickStr("monThuClose", base.monThuClose),
+    monThuClosed: pickBool("monThuClosed", Boolean(base.monThuClosed)),
+    fridayOpen: pickStr("fridayOpen", base.fridayOpen),
+    fridayClose: pickStr("fridayClose", base.fridayClose),
+    fridayBreakStart: pickStr("fridayBreakStart", base.fridayBreakStart || ""),
+    fridayBreakEnd: pickStr("fridayBreakEnd", base.fridayBreakEnd || ""),
+    fridayClosed: pickBool("fridayClosed", Boolean(base.fridayClosed)),
+    satSunOpen: pickStr("satSunOpen", base.satSunOpen),
+    satSunClose: pickStr("satSunClose", base.satSunClose),
+    satSunClosed: pickBool("satSunClosed", Boolean(base.satSunClosed))
+  };
+}
 function getScheduleForDate(hours, dateStr) {
   const parts = dateStr.split("-").map((n) => parseInt(n, 10));
   if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) {
@@ -7011,15 +8762,17 @@ function getScheduleForDate(hours, dateStr) {
         closedReason: "Salon is closed on Friday."
       };
     }
-    const openMins2 = parseTimeSlotToMinutes(hours.fridayOpen);
-    const closeMins2 = parseTimeSlotToMinutes(hours.fridayClose);
+    const rawOpen2 = parseTimeSlotToMinutes(hours.fridayOpen || "");
+    const rawClose2 = parseTimeSlotToMinutes(hours.fridayClose || "");
+    const openMins2 = rawOpen2 >= 0 ? rawOpen2 : 660;
+    const closeMins2 = rawClose2 > 0 ? rawClose2 : 1380;
     const bStart = parseTimeSlotToMinutes(hours.fridayBreakStart || "");
     const bEnd = parseTimeSlotToMinutes(hours.fridayBreakEnd || "");
     return {
-      isOpen: openMins2 >= 0 && closeMins2 > openMins2,
+      isOpen: closeMins2 > openMins2,
       dayName,
-      openMins: openMins2 >= 0 ? openMins2 : 660,
-      closeMins: closeMins2 > 0 ? closeMins2 : 1380,
+      openMins: openMins2,
+      closeMins: closeMins2,
       breakStartMins: bStart >= 0 ? bStart : void 0,
       breakEndMins: bEnd > bStart ? bEnd : void 0,
       fridayBreakText: bStart >= 0 && bEnd > bStart && hours.fridayBreakStart && hours.fridayBreakEnd ? `Friday Prayer Break: ${hours.fridayBreakStart} \u2013 ${hours.fridayBreakEnd}` : void 0
@@ -7035,13 +8788,15 @@ function getScheduleForDate(hours, dateStr) {
         closedReason: `Salon is closed on ${dayName}.`
       };
     }
-    const openMins2 = parseTimeSlotToMinutes(hours.satSunOpen);
-    const closeMins2 = parseTimeSlotToMinutes(hours.satSunClose);
+    const rawOpen2 = parseTimeSlotToMinutes(hours.satSunOpen || "");
+    const rawClose2 = parseTimeSlotToMinutes(hours.satSunClose || "");
+    const openMins2 = rawOpen2 >= 0 ? rawOpen2 : 630;
+    const closeMins2 = rawClose2 > 0 ? rawClose2 : 1380;
     return {
-      isOpen: openMins2 >= 0 && closeMins2 > openMins2,
+      isOpen: closeMins2 > openMins2,
       dayName,
-      openMins: openMins2 >= 0 ? openMins2 : 630,
-      closeMins: closeMins2 > 0 ? closeMins2 : 1380
+      openMins: openMins2,
+      closeMins: closeMins2
     };
   }
   if (hours.monThuClosed) {
@@ -7053,13 +8808,15 @@ function getScheduleForDate(hours, dateStr) {
       closedReason: `Salon is closed on ${dayName}.`
     };
   }
-  const openMins = parseTimeSlotToMinutes(hours.monThuOpen);
-  const closeMins = parseTimeSlotToMinutes(hours.monThuClose);
+  const rawOpen = parseTimeSlotToMinutes(hours.monThuOpen || "");
+  const rawClose = parseTimeSlotToMinutes(hours.monThuClose || "");
+  const openMins = rawOpen >= 0 ? rawOpen : 660;
+  const closeMins = rawClose > 0 ? rawClose : 1320;
   return {
-    isOpen: openMins >= 0 && closeMins > openMins,
+    isOpen: closeMins > openMins,
     dayName,
-    openMins: openMins >= 0 ? openMins : 660,
-    closeMins: closeMins > 0 ? closeMins : 1320
+    openMins,
+    closeMins
   };
 }
 function getCustomerExperienceConfig(salonId, clientToken, requestedLang) {
@@ -7111,7 +8868,7 @@ function getCustomerExperienceConfig(salonId, clientToken, requestedLang) {
     address,
     googleMapsUrl,
     googleReviewUrl: settings.googleReviewUrl,
-    operatingHours: settings.operatingHours || { ...DEFAULT_SALON_OPERATING_HOURS },
+    operatingHours: mergeOperatingHours(settings.operatingHours),
     availableLanguages,
     defaultLanguage,
     services: enrichServicesWithTranslations(activeServices),
@@ -7121,6 +8878,94 @@ function getCustomerExperienceConfig(salonId, clientToken, requestedLang) {
     todayDate: getSalonLocalDateParts(settings.timezoneOffsetHours).dateStr,
     usageStatus: usage.status
   };
+}
+async function getCustomerExperienceConfigAsync(salonId, clientToken, requestedLang) {
+  if (!isPostgresConfigured()) {
+    return getCustomerExperienceConfig(salonId, clientToken, requestedLang);
+  }
+  const store = ensureStoreLoaded();
+  const settings = ensureSalonExists(salonId);
+  let pgSnapshot = null;
+  try {
+    pgSnapshot = await fetchPublicSalonConfigSnapshotFromPostgres(salonId);
+  } catch (err) {
+    if (err instanceof PgContextError) throw err;
+    throw new DatabaseUnavailableError(
+      "Salon experience could not be loaded from PostgreSQL. Please try again shortly."
+    );
+  }
+  if (!pgSnapshot) {
+    throw new DatabaseUnavailableError(
+      "Salon configuration snapshot is unavailable in PostgreSQL."
+    );
+  }
+  const expectedPublicCode = (settings.publicCode || "").trim();
+  const snapshotPublicCode = (pgSnapshot.publicCode || "").trim();
+  if (pgSnapshot.salonId !== salonId || !snapshotPublicCode || expectedPublicCode && snapshotPublicCode !== expectedPublicCode) {
+    throw new DatabaseUnavailableError(
+      "Salon public identity mismatch while verifying PostgreSQL configuration."
+    );
+  }
+  const base = getCustomerExperienceConfig(salonId, clientToken, requestedLang);
+  if (pgSnapshot.operatingHours) {
+    settings.operatingHours = mergeOperatingHours(settings.operatingHours, pgSnapshot.operatingHours);
+    base.operatingHours = settings.operatingHours;
+  }
+  const activeStylistNames = pgSnapshot.stylists.filter((s) => s.active).map((s) => s.name);
+  store.barbersBySalon[salonId] = activeStylistNames;
+  base.barbers = activeStylistNames;
+  const mappedServices = pgSnapshot.services.filter((s) => s.active).map((s) => ({
+    id: s.id,
+    name: s.name,
+    price: s.price,
+    durationMins: s.durationMins,
+    bufferAfterMins: s.bufferAfterMins,
+    active: true,
+    eligibleStylists: s.eligibleStylists.length > 0 ? s.eligibleStylists : void 0,
+    translations: s.translations && Object.keys(s.translations).length > 0 ? s.translations : void 0
+  }));
+  settings.enabledServices = mappedServices;
+  base.services = mappedServices.length > 0 ? enrichServicesWithTranslations(mappedServices) : [];
+  if (pgSnapshot.deals.length > 0) {
+    base.activeDeals = pgSnapshot.deals.map(
+      (d) => enrichDealWithTranslations({
+        ...d,
+        serviceNames: base.services.filter((sv) => d.serviceIds.includes(sv.id || sv.name)).map((sv) => sv.name),
+        videoRetentionDaysAfterExpiry: 30,
+        dealPagePath: `/deal/${encodeURIComponent(base.publicCode)}/${encodeURIComponent(d.id)}`
+      })
+    );
+  }
+  if (clientToken) {
+    base.returningClient = null;
+    const claims = verifyCustomerRecognizeToken(clientToken, salonId);
+    if (claims?.clientId) {
+      const pgClient = await fetchPersistedCustomerProfile(salonId, claims.clientId);
+      if (pgClient) {
+        const synced = upsertClientProfile(salonId, {
+          forcedClientId: pgClient.id,
+          name: pgClient.name,
+          phone: pgClient.phone,
+          preferredLanguage: pgClient.preferredLanguage || "en"
+        });
+        synced.totalVisits = Math.max(synced.totalVisits || 0, pgClient.totalVisits || 0);
+        base.returningClient = {
+          clientId: synced.id,
+          clientName: synced.name,
+          maskedPhone: maskPhoneNumber(synced.phone),
+          preferredLanguage: synced.preferredLanguage || "en",
+          totalVisits: synced.totalVisits,
+          lastServiceIds: Array.isArray(synced.lastServiceIds) ? synced.lastServiceIds : [],
+          lastBarberName: synced.lastBarberName || null,
+          marketingOptIn: Boolean(synced.marketingOptIn)
+        };
+        if (!requestedLang && base.availableLanguages.some((l) => l.lang === base.returningClient?.preferredLanguage)) {
+          base.defaultLanguage = base.returningClient.preferredLanguage;
+        }
+      }
+    }
+  }
+  return base;
 }
 function buildCustomerWelcomeMenu(settings, lang, savedClientName) {
   const availableLanguages = getConfiguredLanguageChoices(settings);
@@ -7214,8 +9059,9 @@ function handleCustomerWhatsAppAction(input) {
   const cleanPhone = sanitizePhone(input.fromPhone || "+92 300 0000000") || "+92 300 0000000";
   const raw = sanitizePlainText(input.messageText || "", 300);
   const lower = raw.toLowerCase();
+  const cleanPhoneKey = canonicalPhoneKey(cleanPhone);
   let client = store.clients.find(
-    (c) => c.salonId === input.salonId && c.phone.replace(/\s+/g, "") === cleanPhone.replace(/\s+/g, "")
+    (c) => c.salonId === input.salonId && canonicalPhoneKey(c.phone) === cleanPhoneKey
   );
   if (!isDemo && !client) {
     client = upsertClientProfile(input.salonId, {
@@ -7545,19 +9391,33 @@ ${dealLines.join("\n")}`
   };
 }
 function doesBarberNameMatch(candidateName, targetName) {
-  const normCandidate = candidateName.trim().toLowerCase();
-  const normTarget = targetName.trim().toLowerCase();
-  if (!normCandidate || !normTarget) return false;
-  return normCandidate === normTarget || normCandidate.includes(normTarget) || normTarget.includes(normCandidate.split(" ")[0]);
+  return sameStylist(candidateName, targetName);
+}
+function hasConfiguredOperatingHoursForDate(operatingHours, dateStr) {
+  if (!operatingHours) return false;
+  const parts = dateStr.split("-").map((part) => Number.parseInt(part, 10));
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return true;
+  const day = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2], 12)).getUTCDay();
+  const [openKey, closeKey, closedKey] = day === 5 ? ["fridayOpen", "fridayClose", "fridayClosed"] : day === 0 || day === 6 ? ["satSunOpen", "satSunClose", "satSunClosed"] : ["monThuOpen", "monThuClose", "monThuClosed"];
+  if (operatingHours[closedKey] === true) return true;
+  const open = operatingHours[openKey];
+  const close = operatingHours[closeKey];
+  if (typeof open !== "string" || typeof close !== "string") return false;
+  const openMinutes = parseTimeSlotToMinutes(open);
+  const closeMinutes = parseTimeSlotToMinutes(close);
+  return openMinutes >= 0 && closeMinutes > openMinutes;
 }
 function evaluateAvailabilityFromSnapshot(input) {
   const store = ensureStoreLoaded();
   const settings = ensureSalonExists(input.salonId);
   const snapshot = input.snapshot;
   const tz = snapshot && Number.isFinite(snapshot.timezoneOffsetHours) ? snapshot.timezoneOffsetHours : settings.timezoneOffsetHours;
-  const hours = snapshot?.operatingHours && Object.keys(snapshot.operatingHours).length > 0 ? { ...DEFAULT_SALON_OPERATING_HOURS, ...snapshot.operatingHours } : settings.operatingHours || { ...DEFAULT_SALON_OPERATING_HOURS };
-  const barbers = snapshot && snapshot.stylists.length > 0 ? snapshot.stylists.filter((s) => s.active).map((s) => s.name) : getSalonBarbers(input.salonId);
-  const configuredServices = snapshot && snapshot.services.length > 0 ? snapshot.services.filter((s) => s.active) : (settings.enabledServices || []).filter((s) => s.active !== false);
+  const hours = mergeOperatingHours(
+    settings.operatingHours,
+    snapshot?.operatingHours
+  );
+  const barbers = snapshot ? snapshot.stylists.filter((s) => s.active).map((s) => s.name) : getSalonBarbers(input.salonId);
+  const configuredServices = snapshot ? snapshot.services.filter((s) => s.active) : (settings.enabledServices || []).filter((s) => s.active !== false);
   const requestedIds = Array.isArray(input.serviceIds) ? input.serviceIds : [];
   const selectedServices = requestedIds.length > 0 ? configuredServices.filter(
     (s) => s.id && requestedIds.includes(s.id) || requestedIds.includes(s.name)
@@ -7578,9 +9438,26 @@ function evaluateAvailabilityFromSnapshot(input) {
     }
     return common;
   })();
-  const durationMins = input.exactDurationMins !== void 0 ? clampInteger(input.exactDurationMins, 10, 480, 40) : clampInteger(input.durationMins ?? 40, 10, 300, 40) + maxBufferMins;
+  const selectedServiceDurationMins = selectedServices.reduce(
+    (total, service) => total + clampInteger(service.durationMins, 10, 300, 40),
+    0
+  );
+  const durationMins = input.exactDurationMins !== void 0 ? clampInteger(input.exactDurationMins, 10, 480, 40) : selectedServices.length > 0 ? clampInteger(selectedServiceDurationMins + maxBufferMins, 10, 480, 40) : clampInteger(input.durationMins ?? 40, 10, 300, 40) + maxBufferMins;
   const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(input.date) ? input.date : getSalonLocalDateParts(tz).dateStr;
   const schedule = getScheduleForDate(hours, cleanDate);
+  if (snapshot && !hasConfiguredOperatingHoursForDate(snapshot.operatingHours, cleanDate)) {
+    return {
+      salonId: input.salonId,
+      publicCode: snapshot.publicCode || settings.publicCode,
+      date: cleanDate,
+      dayName: schedule.dayName,
+      isOpen: false,
+      closedReason: "Salon opening hours are not configured for this date.",
+      totalDurationMins: durationMins,
+      slots: [],
+      barbers
+    };
+  }
   if (!schedule.isOpen) {
     return {
       salonId: input.salonId,
@@ -7667,18 +9544,20 @@ function evaluateAvailabilityFromSnapshot(input) {
           return {
             name: barberName,
             available: false,
-            reason: lv.reason || "Stylist on Leave"
+            reason: lv.reason ? `Stylist on Leave: ${lv.reason}` : "Stylist on Leave"
           };
         }
       }
       for (const lv of store.stylistLeaves || []) {
-        if (lv.salonId !== input.salonId || lv.date !== cleanDate) continue;
+        const leaveStartDate = lv.startDate || lv.date;
+        const leaveEndDate = lv.endDate || lv.date;
+        if (lv.salonId !== input.salonId || cleanDate < leaveStartDate || cleanDate > leaveEndDate) continue;
         if (!doesBarberNameMatch(lv.stylistName, barberName)) continue;
         if (lv.fullDay !== false && !lv.startTime && !lv.endTime) {
           return {
             name: barberName,
             available: false,
-            reason: lv.reason || "Stylist on Leave"
+            reason: lv.reason ? `Stylist on Leave: ${lv.reason}` : "Stylist on Leave"
           };
         }
         const lvStart = lv.startTime ? parseTimeSlotToMinutes(lv.startTime) : 0;
@@ -7687,7 +9566,7 @@ function evaluateAvailabilityFromSnapshot(input) {
           return {
             name: barberName,
             available: false,
-            reason: lv.reason || `On Leave (${lv.startTime}\u2013${lv.endTime})`
+            reason: lv.reason ? `Stylist on Leave: ${lv.reason}` : `On Leave (${lv.startTime}\u2013${lv.endTime})`
           };
         }
       }
@@ -7751,17 +9630,41 @@ async function getAvailableSlotsAndBarbers(input) {
   let snapshot = null;
   if (isPostgresConfigured()) {
     const { windowStartIso, windowEndIso } = getWideUtcDayWindow(cleanDate);
-    snapshot = await fetchAvailabilitySnapshotFromPostgres(
-      {
-        salonId: input.salonId,
-        windowStartIso,
-        windowEndIso
-      },
-      actor
-    );
+    try {
+      snapshot = await fetchAvailabilitySnapshotFromPostgres(
+        {
+          salonId: input.salonId,
+          windowStartIso,
+          windowEndIso
+        },
+        actor
+      );
+    } catch (err) {
+      if (err instanceof PgContextError) {
+        throw err;
+      }
+      throw new DatabaseUnavailableError(
+        "Availability could not be verified from PostgreSQL. Please try again shortly."
+      );
+    }
+    if (!snapshot) {
+      throw new DatabaseUnavailableError(
+        "Availability snapshot is unavailable in PostgreSQL for this salon."
+      );
+    }
+    if (input.serviceIds?.length) {
+      const activeServiceKeys = new Set(
+        snapshot.services.filter((service) => service.active).flatMap((service) => [service.id, service.name])
+      );
+      if (input.serviceIds.some((serviceId) => !activeServiceKeys.has(serviceId))) {
+        throw new BookingLifecycleError(
+          400,
+          "Selected service is not currently active for this salon. Please refresh and try again."
+        );
+      }
+    }
   } else if (process.env.NODE_ENV === "production") {
-    throw new BookingLifecycleError(
-      503,
+    throw new DatabaseUnavailableError(
       "Database is not configured. Availability cannot be verified without persistent storage."
     );
   }
@@ -7863,26 +9766,101 @@ async function createCustomerFlowBooking(salonId, input) {
       }
     };
   }
-  const verifiedClient = input.verifiedClientId ? store.clients.find((c) => c.salonId === salonId && c.id === input.verifiedClientId) : void 0;
-  const cleanPhone = sanitizePhone(input.clientPhone || "") || (verifiedClient ? verifiedClient.phone : "");
-  if (!cleanPhone || cleanPhone.replace(/\D/g, "").length < 6) {
-    return {
-      statusCode: 400,
-      payload: { ok: false, code: "VALIDATION_ERROR", error: "Valid phone number is required." }
-    };
+  let verifiedClient = input.verifiedClientId && !isPostgresConfigured() ? store.clients.find((c) => c.salonId === salonId && c.id === input.verifiedClientId) : void 0;
+  if (input.verifiedClientId && isPostgresConfigured()) {
+    const pgClient = await fetchPersistedCustomerProfile(salonId, input.verifiedClientId);
+    if (pgClient) {
+      verifiedClient = upsertClientProfile(salonId, {
+        forcedClientId: pgClient.id,
+        name: pgClient.name,
+        phone: pgClient.phone,
+        preferredLanguage: pgClient.preferredLanguage || "en"
+      });
+    }
   }
-  const configuredServices = (settings.enabledServices || []).filter((s) => s.active !== false);
-  const requestedIds = Array.isArray(input.serviceIds) ? input.serviceIds : [];
-  const selectedServices = configuredServices.filter(
-    (s) => s.id && requestedIds.includes(s.id) || requestedIds.includes(s.name)
-  );
-  if (selectedServices.length === 0) {
+  let cleanPhone = "";
+  if (input.clientPhone && input.clientPhone.trim()) {
+    const e164Res = normalizePhoneToE164(input.clientPhone, input.countryCode);
+    if (!e164Res.ok) {
+      if (isDemo) {
+        cleanPhone = sanitizePhone(input.clientPhone) || "+923001234567";
+      } else {
+        return {
+          statusCode: 400,
+          payload: { ok: false, code: "VALIDATION_ERROR", error: e164Res.error }
+        };
+      }
+    } else {
+      cleanPhone = e164Res.e164;
+    }
+  } else if (verifiedClient) {
+    const verifiedE164 = normalizePhoneToE164(verifiedClient.phone);
+    cleanPhone = verifiedE164.ok ? verifiedE164.e164 : sanitizePhone(verifiedClient.phone);
+  } else if (isDemo) {
+    cleanPhone = "+923001234567";
+  }
+  if (!cleanPhone || cleanPhone.replace(/\D/g, "").length < 7) {
     return {
       statusCode: 400,
       payload: {
         ok: false,
         code: "VALIDATION_ERROR",
-        error: "Please select at least one active salon service."
+        error: "Valid international WhatsApp number with country code is required."
+      }
+    };
+  }
+  const requestedIds = Array.isArray(input.serviceIds) ? input.serviceIds.map((id) => String(id).trim()).filter(Boolean) : [];
+  let configuredServices = [];
+  if (isPostgresConfigured()) {
+    const pgCfg = await fetchPublicSalonConfigSnapshotFromPostgres(salonId);
+    if (!pgCfg) {
+      return {
+        statusCode: 503,
+        payload: {
+          ok: false,
+          code: "DB_UNAVAILABLE",
+          error: "Salon service catalogue could not be verified in database. Please try again shortly."
+        }
+      };
+    }
+    configuredServices = pgCfg.services.filter((s) => s.active).map((s) => ({
+      id: s.id,
+      name: s.name,
+      price: s.price,
+      durationMins: s.durationMins,
+      bufferAfterMins: s.bufferAfterMins,
+      active: true,
+      eligibleStylists: s.eligibleStylists.length > 0 ? s.eligibleStylists : void 0,
+      translations: s.translations && Object.keys(s.translations).length > 0 ? s.translations : void 0
+    }));
+    settings.enabledServices = configuredServices;
+  } else {
+    configuredServices = (settings.enabledServices || []).filter((s) => s.active !== false);
+  }
+  const seenServiceKeys = /* @__PURE__ */ new Set();
+  const selectedServices = [];
+  const invalidRequestedIds = [];
+  for (const reqId of requestedIds) {
+    const matched = configuredServices.find(
+      (s) => s.id && s.id === reqId || s.name === reqId
+    );
+    if (!matched) {
+      invalidRequestedIds.push(reqId);
+      continue;
+    }
+    const dedupeKey = matched.id || matched.name;
+    if (!seenServiceKeys.has(dedupeKey)) {
+      seenServiceKeys.add(dedupeKey);
+      selectedServices.push(matched);
+    }
+  }
+  if (requestedIds.length === 0 || selectedServices.length === 0 || invalidRequestedIds.length > 0) {
+    return {
+      statusCode: 400,
+      payload: {
+        ok: false,
+        code: "VALIDATION_ERROR",
+        error: invalidRequestedIds.length > 0 ? "Selected services are not currently active for this salon. Please refresh and try again." : "Please select at least one active salon service."
       }
     };
   }
@@ -7924,9 +9902,9 @@ async function createCustomerFlowBooking(salonId, input) {
       savings: Math.max(0, originalTotal - finalTotal)
     };
   }
-  const normPhone = cleanPhone.replace(/\s+/g, "");
+  const phoneKey = canonicalPhoneKey(cleanPhone);
   const existingClient = verifiedClient || store.clients.find(
-    (c) => c.salonId === salonId && c.phone.replace(/\s+/g, "") === normPhone
+    (c) => c.salonId === salonId && canonicalPhoneKey(c.phone) === phoneKey
   );
   const savedInfo = resolveSavedNameStatus(existingClient);
   const providedName = sanitizePlainText(input.clientName || "", 80);
@@ -7954,15 +9932,30 @@ async function createCustomerFlowBooking(salonId, input) {
       }
     };
   }
-  const availability = await getAvailableSlotsAndBarbers({
-    salonId,
-    date: cleanDate,
-    durationMins: totalDurationMins - maxBufferMins,
-    serviceIds: selectedServices.map((s) => s.id || s.name),
-    demoBusyBarber: isDemo ? input.demoBusyBarber : void 0,
-    demoBusyTimeSlot: isDemo ? input.demoBusyTimeSlot : void 0,
-    actor: createPublicFlowSalonActor(salonId)
-  });
+  let availability;
+  try {
+    availability = await getAvailableSlotsAndBarbers({
+      salonId,
+      date: cleanDate,
+      durationMins: totalDurationMins - maxBufferMins,
+      serviceIds: selectedServices.map((s) => s.id || s.name),
+      demoBusyBarber: isDemo ? input.demoBusyBarber : void 0,
+      demoBusyTimeSlot: isDemo ? input.demoBusyTimeSlot : void 0,
+      actor: createPublicFlowSalonActor(salonId)
+    });
+  } catch (err) {
+    if (err instanceof BookingLifecycleError) {
+      return {
+        statusCode: err.statusCode,
+        payload: {
+          ok: false,
+          code: "DB_UNAVAILABLE",
+          error: err.message
+        }
+      };
+    }
+    throw err;
+  }
   if (!availability.isOpen) {
     return {
       statusCode: 409,
@@ -8230,6 +10223,49 @@ async function getBookingByAccessToken(rawToken) {
     })
   };
 }
+async function getRescheduleAvailabilityByAccessToken(rawToken, date) {
+  const clean = (rawToken || "").trim();
+  if (!clean || clean.length < 12) return null;
+  const cleanDate = sanitizePlainText(date || "", 20);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+    throw new BookingLifecycleError(400, "A valid date is required.");
+  }
+  if (!isPostgresConfigured()) {
+    throw new BookingLifecycleError(
+      503,
+      "Database is not configured. Availability cannot be verified without persistent storage."
+    );
+  }
+  const booking = await getBookingByAccessTokenFromPostgres(clean);
+  if (!booking) return null;
+  const { windowStartIso, windowEndIso } = getWideUtcDayWindow(cleanDate);
+  let snapshot = null;
+  try {
+    snapshot = await fetchAvailabilitySnapshotFromPostgres(
+      { salonId: booking.salonId, windowStartIso, windowEndIso, excludeBookingId: booking.id },
+      createPublicFlowSalonActor(booking.salonId)
+    );
+  } catch (err) {
+    if (err instanceof PgContextError) throw err;
+    throw new DatabaseUnavailableError(
+      "Availability could not be verified from PostgreSQL. Please try again shortly."
+    );
+  }
+  if (!snapshot) {
+    throw new DatabaseUnavailableError(
+      "Availability snapshot is unavailable in PostgreSQL for this salon."
+    );
+  }
+  const serviceIds = booking.servicesSnapshot.map((s) => s.id || s.name).filter((x) => Boolean(x));
+  return evaluateAvailabilityFromSnapshot({
+    salonId: booking.salonId,
+    date: cleanDate,
+    exactDurationMins: booking.totalDurationMins || 35,
+    serviceIds,
+    excludeBookingId: booking.id,
+    snapshot
+  });
+}
 async function rescheduleBookingByAccessToken(rawToken, input) {
   const clean = (rawToken || "").trim();
   if (!clean) return { statusCode: 404, ok: false, error: "Booking link not found." };
@@ -8465,8 +10501,209 @@ async function cancelBookingByAccessToken(rawToken, reason) {
   return { statusCode: 200, ok: true, booking: await getBookingByAccessToken(rawToken) || void 0 };
 }
 
+// server/ownerAccess.ts
+import crypto4 from "node:crypto";
+import { promisify } from "node:util";
+var scryptAsync = promisify(crypto4.scrypt);
+var SCRYPT_N = 16384;
+var SCRYPT_R = 8;
+var SCRYPT_P = 1;
+var SCRYPT_KEYLEN = 32;
+var OWNER_PIN_PATTERN = /^\d{6}$/;
+var OWNER_INVITE_TTL_HOURS = 48;
+var OwnerAccessError = class extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = "OwnerAccessError";
+    this.code = code;
+  }
+};
+function isValidOwnerPin(pin) {
+  return typeof pin === "string" && OWNER_PIN_PATTERN.test(pin);
+}
+function isWeakOwnerPin(pin) {
+  if (/^(\d)\1{5}$/.test(pin)) return true;
+  return pin === "123456" || pin === "654321" || pin === "012345" || pin === "123123";
+}
+function generateInviteToken() {
+  return crypto4.randomBytes(32).toString("base64url");
+}
+function hashInviteToken2(token) {
+  return crypto4.createHash("sha256").update(token, "utf8").digest("hex");
+}
+function isPlausibleInviteToken(token) {
+  return typeof token === "string" && /^[A-Za-z0-9_-]{40,64}$/.test(token);
+}
+async function hashOwnerPin(pin) {
+  const salt = crypto4.randomBytes(16);
+  const derived = await scryptAsync(pin, salt, SCRYPT_KEYLEN, { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P });
+  return `scrypt$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${salt.toString("hex")}$${derived.toString("hex")}`;
+}
+async function verifyOwnerPin(pin, stored) {
+  const parts = String(stored || "").split("$");
+  if (parts.length !== 6 || parts[0] !== "scrypt") return false;
+  const [, n, r, p, saltHex, hashHex] = parts;
+  const N = Number(n);
+  const R = Number(r);
+  const P = Number(p);
+  if (![N, R, P].every((v) => Number.isInteger(v) && v > 0) || N > 1 << 20) return false;
+  if (!/^[0-9a-f]+$/.test(saltHex) || !/^[0-9a-f]+$/.test(hashHex)) return false;
+  const expected = Buffer.from(hashHex, "hex");
+  const derived = await scryptAsync(pin, Buffer.from(saltHex, "hex"), expected.length, { N, r: R, p: P });
+  return derived.length === expected.length && crypto4.timingSafeEqual(derived, expected);
+}
+var dummyHashPromise = null;
+async function burnDummyPinCheck(pin) {
+  dummyHashPromise ??= hashOwnerPin("000000");
+  await verifyOwnerPin(pin, await dummyHashPromise);
+}
+function mapPgError(err) {
+  const e = err;
+  if (e?.code === "P0002" && /invite/i.test(e.message || "")) {
+    throw new OwnerAccessError("INVITE_INVALID", "This invite link is invalid or has expired.");
+  }
+  if (e?.code === "P0002") {
+    throw new OwnerAccessError("SALON_NOT_FOUND", "Salon not found.");
+  }
+  if (e?.code === "23505") {
+    throw new OwnerAccessError("PHONE_IN_USE", "This phone number is already used by another account.");
+  }
+  if (e?.code === "42501") {
+    throw new OwnerAccessError("FORBIDDEN", "Only the Founder can create owner invites.");
+  }
+  if (e?.code === "22023") {
+    throw new OwnerAccessError("INVALID_INPUT", "Invalid invite details.");
+  }
+  throw err;
+}
+async function createOwnerInvite(params) {
+  const token = generateInviteToken();
+  const expiresAt = new Date(Date.now() + (params.ttlHours ?? OWNER_INVITE_TTL_HOURS) * 3600 * 1e3);
+  const actor = derivePgActorFromAuthUser(params.founder);
+  try {
+    const inviteId = await withPgTransaction(actor, async (client) => {
+      const found = await client.query(
+        "SELECT id FROM public.salons WHERE id = $1 OR public_code = $1 LIMIT 1",
+        [params.salonId]
+      );
+      if (!found.rows[0]) throw new OwnerAccessError("SALON_NOT_FOUND", "Salon not found.");
+      const res = await client.query(
+        "SELECT public.create_owner_invite($1, $2, $3, $4, $5, $6) AS id",
+        [
+          found.rows[0].id,
+          params.ownerName,
+          params.ownerPhoneE164,
+          hashInviteToken2(token),
+          expiresAt.toISOString(),
+          params.founder.userId
+        ]
+      );
+      return res.rows[0].id;
+    });
+    return { inviteId, token, expiresAt };
+  } catch (err) {
+    return mapPgError(err);
+  }
+}
+async function inspectOwnerInvite(token) {
+  const actor = createPublicFlowLookupActor();
+  const row = await withPgTransaction(actor, async (client) => {
+    const res = await client.query("SELECT salon_id, salon_name, public_code, owner_name FROM public.inspect_owner_invite($1)", [
+      hashInviteToken2(token)
+    ]);
+    return res.rows[0] ?? null;
+  });
+  if (!row) return null;
+  return {
+    salonId: row.salon_id,
+    salonName: row.salon_name,
+    publicCode: row.public_code,
+    ownerName: row.owner_name
+  };
+}
+function toOwnerAuthUser(row) {
+  return {
+    userId: row.user_id,
+    userRole: "SALON_OWNER",
+    displayName: row.display_name,
+    email: "",
+    phone: row.phone,
+    salonId: row.salon_id,
+    allowedSalonIds: [row.salon_id],
+    agentId: null
+  };
+}
+async function redeemOwnerInvite(token, pin) {
+  const pinHash = await hashOwnerPin(pin);
+  const actor = createPublicFlowLookupActor();
+  try {
+    const row = await withPgTransaction(actor, async (client) => {
+      const res = await client.query("SELECT user_id, salon_id, display_name, phone FROM public.redeem_owner_invite($1, $2)", [
+        hashInviteToken2(token),
+        pinHash
+      ]);
+      return res.rows[0];
+    });
+    if (!row) throw new OwnerAccessError("INVITE_INVALID", "This invite link is invalid or has expired.");
+    return toOwnerAuthUser(row);
+  } catch (err) {
+    if (err instanceof OwnerAccessError) throw err;
+    return mapPgError(err);
+  }
+}
+async function ownerPinLogin(phoneE164, pin) {
+  const actor = createPublicFlowLookupActor();
+  const row = await withPgTransaction(actor, async (client) => {
+    const res = await client.query(
+      "SELECT user_id, salon_id, display_name, pin_hash, locked_until FROM public.owner_login_lookup($1)",
+      [phoneE164]
+    );
+    return res.rows[0] ?? null;
+  });
+  if (!row) {
+    await burnDummyPinCheck(pin);
+    return { ok: false, reason: "INVALID" };
+  }
+  if (row.locked_until && new Date(row.locked_until).getTime() > Date.now()) {
+    return { ok: false, reason: "LOCKED", lockedUntil: new Date(row.locked_until) };
+  }
+  const good = await verifyOwnerPin(pin, row.pin_hash);
+  const lockedUntil = await withPgTransaction(createPublicFlowLookupActor(), async (client) => {
+    const res = await client.query(
+      "SELECT public.owner_login_record($1, $2) AS locked_until",
+      [row.user_id, good]
+    );
+    return res.rows[0]?.locked_until ?? null;
+  });
+  if (good) {
+    return {
+      ok: true,
+      user: toOwnerAuthUser({
+        user_id: row.user_id,
+        salon_id: row.salon_id,
+        display_name: row.display_name,
+        phone: phoneE164
+      })
+    };
+  }
+  if (lockedUntil && new Date(lockedUntil).getTime() > Date.now()) {
+    return { ok: false, reason: "LOCKED", lockedUntil: new Date(lockedUntil) };
+  }
+  return { ok: false, reason: "INVALID" };
+}
+async function getSalonPublicProfile(salonId, actor) {
+  return withPgTransaction(actor, async (client) => {
+    const res = await client.query(
+      "SELECT public_code, salon_name FROM public.salons WHERE id = $1",
+      [salonId]
+    );
+    const row = res.rows[0];
+    return row ? { publicCode: row.public_code, salonName: row.salon_name } : null;
+  });
+}
+
 // server/voiceTranslator.ts
-import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+import { GoogleGenAI as GoogleGenAI2, ThinkingLevel, Type as Type2 } from "@google/genai";
 import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
 function withTimeout(promise, ms, label) {
   return new Promise((resolve, reject) => {
@@ -8521,7 +10758,7 @@ function detectTextLanguageLabel(text) {
   return "English / Auto";
 }
 function createGeminiClient(apiKey) {
-  return new GoogleGenAI({
+  return new GoogleGenAI2({
     apiKey,
     httpOptions: {
       headers: {
@@ -8820,18 +11057,18 @@ Original message: "${finalTranscript}"`;
             ...modelName === "gemini-4-hydrogen" ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {},
             responseMimeType: "application/json",
             responseSchema: {
-              type: Type.OBJECT,
+              type: Type2.OBJECT,
               properties: {
                 transcript: {
-                  type: Type.STRING,
+                  type: Type2.STRING,
                   description: "Exact verbatim transcript of the spoken or written input."
                 },
                 translatedText: {
-                  type: Type.STRING,
+                  type: Type2.STRING,
                   description: "Exact, faithful translation in the requested target locale script."
                 },
                 detectedSourceLanguage: {
-                  type: Type.STRING,
+                  type: Type2.STRING,
                   description: "Short label of detected input language, e.g., Arabic, Urdu, English, Punjabi."
                 }
               },
@@ -9357,7 +11594,7 @@ function recordWhatsAppGatewayHeartbeat(ok = true, reason) {
 }
 
 // server/opsStore.ts
-import crypto4 from "crypto";
+import crypto5 from "crypto";
 import fs4 from "fs";
 import path4 from "path";
 var DATA_DIR2 = process.env.VERCEL ? path4.join("/tmp", "workcraft-data") : path4.resolve(process.cwd(), ".data");
@@ -9367,7 +11604,7 @@ var DEFAULT_OPS_STATE = {
   biometricRevokedBeforeMs: 0,
   biometricDevices: [],
   founderReportPhone: "+92 321 0000000",
-  pairingKey: `WC-${crypto4.randomBytes(2).toString("hex").toUpperCase()}-LIVE`,
+  pairingKey: `WC-${crypto5.randomBytes(2).toString("hex").toUpperCase()}-LIVE`,
   pairingUpdatedAt: (/* @__PURE__ */ new Date()).toISOString(),
   agentCashHeld: {
     "agent-pk-1": {
@@ -9476,7 +11713,7 @@ function extractSpkiFromAuthenticatorData(authData) {
   }
 }
 function issueFounderWebAuthnChallenge(purpose) {
-  const challenge = encodeBase64Url(crypto4.randomBytes(32));
+  const challenge = encodeBase64Url(crypto5.randomBytes(32));
   const challengeToken = signServerBlob({
     kind: "webauthn-challenge",
     purpose,
@@ -9510,7 +11747,7 @@ function registerFounderBiometricCredential(params) {
   }
   try {
     const spkiBuf = decodeBase64Flexible(spkiBase64);
-    crypto4.createPublicKey({ key: spkiBuf, format: "der", type: "spki" });
+    crypto5.createPublicKey({ key: spkiBuf, format: "der", type: "spki" });
     spkiBase64 = spkiBuf.toString("base64");
   } catch {
     return { ok: false, error: "Unsupported biometric key format. Please use Fingerprint or Face ID." };
@@ -9565,15 +11802,15 @@ function verifyFounderBiometricAssertion(params) {
     return { ok: false, error: "User presence was not confirmed by device biometric sensor." };
   }
   try {
-    const publicKey = crypto4.createPublicKey({
+    const publicKey = crypto5.createPublicKey({
       key: decodeBase64Flexible(blobClaims.spkiBase64),
       format: "der",
       type: "spki"
     });
-    const clientHash = crypto4.createHash("sha256").update(clientDataBuf).digest();
+    const clientHash = crypto5.createHash("sha256").update(clientDataBuf).digest();
     const signedPayload = Buffer.concat([authDataBuf, clientHash]);
     const sigBuf = decodeBase64Flexible(params.signature);
-    const verified = crypto4.verify("sha256", signedPayload, publicKey, sigBuf);
+    const verified = crypto5.verify("sha256", signedPayload, publicKey, sigBuf);
     if (!verified) {
       return { ok: false, error: "Biometric signature verification failed." };
     }
@@ -9628,7 +11865,7 @@ function recordAgentCashCollection(params) {
     }
   }
   const entry = {
-    id: `led-${Date.now()}-${crypto4.randomBytes(2).toString("hex")}`,
+    id: `led-${Date.now()}-${crypto5.randomBytes(2).toString("hex")}`,
     type: "CASH_COLLECTED",
     salonName: sanitizePlainText(params.salonName, 100) || "Partner Salon",
     agentId: agentKey,
@@ -9661,7 +11898,7 @@ function recordAgentCashRemittance(params) {
     lastUpdatedAt: (/* @__PURE__ */ new Date()).toISOString()
   };
   const entry = {
-    id: `led-${Date.now()}-${crypto4.randomBytes(2).toString("hex")}`,
+    id: `led-${Date.now()}-${crypto5.randomBytes(2).toString("hex")}`,
     type: "CASH_REMITTED",
     salonName: "WORKCRAFT Main Account",
     agentId: agentKey,
@@ -9669,7 +11906,7 @@ function recordAgentCashRemittance(params) {
     currency: "PKR",
     method: "Official Bank / Wallet Remittance",
     referenceTid: sanitizePlainText(params.tid, 80),
-    proofHash: `sha256:${crypto4.createHash("sha256").update(params.tid).digest("hex").slice(0, 16)}`,
+    proofHash: `sha256:${crypto5.createHash("sha256").update(params.tid).digest("hex").slice(0, 16)}`,
     note: "Agent remitted held cash into WORKCRAFT Main Account.",
     createdAt: (/* @__PURE__ */ new Date()).toISOString()
   };
@@ -9680,7 +11917,7 @@ function recordAgentCashRemittance(params) {
 }
 function createCoAgentRecord(params) {
   const record = {
-    id: `coagent-${Date.now().toString(36)}-${crypto4.randomBytes(2).toString("hex")}`,
+    id: `coagent-${Date.now().toString(36)}-${crypto5.randomBytes(2).toString("hex")}`,
     leadAgentId: params.leadAgentId || "agent-pk-1",
     leadAgentName: sanitizePlainText(params.leadAgentName, 80) || "Lead Field Agent",
     name: sanitizePlainText(params.name, 80),
@@ -9703,7 +11940,7 @@ function recordCoAgentCashHandoff(params) {
   coAgent.cashHeld = 0;
   coAgent.status = "ACTIVE";
   const entry = {
-    id: `led-${Date.now()}-${crypto4.randomBytes(2).toString("hex")}`,
+    id: `led-${Date.now()}-${crypto5.randomBytes(2).toString("hex")}`,
     type: "CO_AGENT_HANDOFF",
     salonName: `Co-Agent Handoff (${coAgent.name})`,
     agentId: params.leadAgentId || coAgent.leadAgentId,
@@ -9712,7 +11949,7 @@ function recordCoAgentCashHandoff(params) {
     currency: "PKR",
     method: "Co-Agent \u2794 Lead Agent Biometric Handoff",
     referenceTid: sanitizePlainText(params.referenceTid, 60) || `HANDOFF-${Date.now()}`,
-    proofHash: `sha256:${crypto4.createHash("sha256").update(`${coAgent.id}:${Date.now()}`).digest("hex").slice(0, 16)}`,
+    proofHash: `sha256:${crypto5.createHash("sha256").update(`${coAgent.id}:${Date.now()}`).digest("hex").slice(0, 16)}`,
     note: `Verified ${coAgent.splitPctOfAgentShare}% co-agent split settlement & physical handoff.`,
     createdAt: (/* @__PURE__ */ new Date()).toISOString()
   };
@@ -9723,34 +11960,34 @@ function recordCoAgentCashHandoff(params) {
 }
 var WORKCRAFT_PACKAGE_CATALOG = {
   PKR: {
-    STARTER: { setupFee: 17500, monthlyMaint: 1750, bookingsLimit: "750 bookings/mo" },
-    GROWTH: { setupFee: 25e3, monthlyMaint: 2500, bookingsLimit: "1,500 bookings/mo" },
-    VIP: { setupFee: 35e3, monthlyMaint: 3500, bookingsLimit: "3,000 bookings/mo" },
-    CUSTOM: { setupFee: 5e4, monthlyMaint: 5e3, bookingsLimit: "> 3,000 bookings/mo" }
+    STARTER: { setupFee: 17500, monthlyMaint: 1750, bookingsLimit: "500 bookings/mo" },
+    GROWTH: { setupFee: 25e3, monthlyMaint: 2500, bookingsLimit: "1,000 bookings/mo" },
+    VIP: { setupFee: 35e3, monthlyMaint: 3500, bookingsLimit: "2,000 bookings/mo" },
+    CUSTOM: { setupFee: 5e4, monthlyMaint: 5e3, bookingsLimit: "> 2,000 bookings/mo" }
   },
   USD: {
-    STARTER: { setupFee: 79, monthlyMaint: 15, bookingsLimit: "750 bookings/mo" },
-    GROWTH: { setupFee: 129, monthlyMaint: 25, bookingsLimit: "1,500 bookings/mo" },
-    VIP: { setupFee: 169, monthlyMaint: 35, bookingsLimit: "3,000 bookings/mo" },
-    CUSTOM: { setupFee: 250, monthlyMaint: 50, bookingsLimit: "> 3,000 bookings/mo" }
+    STARTER: { setupFee: 79, monthlyMaint: 15, bookingsLimit: "500 bookings/mo" },
+    GROWTH: { setupFee: 129, monthlyMaint: 25, bookingsLimit: "1,000 bookings/mo" },
+    VIP: { setupFee: 169, monthlyMaint: 35, bookingsLimit: "2,000 bookings/mo" },
+    CUSTOM: { setupFee: 250, monthlyMaint: 50, bookingsLimit: "> 2,000 bookings/mo" }
   },
   AED: {
-    STARTER: { setupFee: 290, monthlyMaint: 55, bookingsLimit: "750 bookings/mo" },
-    GROWTH: { setupFee: 475, monthlyMaint: 92, bookingsLimit: "1,500 bookings/mo" },
-    VIP: { setupFee: 620, monthlyMaint: 129, bookingsLimit: "3,000 bookings/mo" },
-    CUSTOM: { setupFee: 920, monthlyMaint: 184, bookingsLimit: "> 3,000 bookings/mo" }
+    STARTER: { setupFee: 290, monthlyMaint: 55, bookingsLimit: "500 bookings/mo" },
+    GROWTH: { setupFee: 475, monthlyMaint: 92, bookingsLimit: "1,000 bookings/mo" },
+    VIP: { setupFee: 620, monthlyMaint: 129, bookingsLimit: "2,000 bookings/mo" },
+    CUSTOM: { setupFee: 920, monthlyMaint: 184, bookingsLimit: "> 2,000 bookings/mo" }
   },
   SAR: {
-    STARTER: { setupFee: 295, monthlyMaint: 56, bookingsLimit: "750 bookings/mo" },
-    GROWTH: { setupFee: 485, monthlyMaint: 94, bookingsLimit: "1,500 bookings/mo" },
-    VIP: { setupFee: 635, monthlyMaint: 131, bookingsLimit: "3,000 bookings/mo" },
-    CUSTOM: { setupFee: 940, monthlyMaint: 188, bookingsLimit: "> 3,000 bookings/mo" }
+    STARTER: { setupFee: 295, monthlyMaint: 56, bookingsLimit: "500 bookings/mo" },
+    GROWTH: { setupFee: 485, monthlyMaint: 94, bookingsLimit: "1,000 bookings/mo" },
+    VIP: { setupFee: 635, monthlyMaint: 131, bookingsLimit: "2,000 bookings/mo" },
+    CUSTOM: { setupFee: 940, monthlyMaint: 188, bookingsLimit: "> 2,000 bookings/mo" }
   },
   GBP: {
-    STARTER: { setupFee: 62, monthlyMaint: 12, bookingsLimit: "750 bookings/mo" },
-    GROWTH: { setupFee: 102, monthlyMaint: 20, bookingsLimit: "1,500 bookings/mo" },
-    VIP: { setupFee: 134, monthlyMaint: 28, bookingsLimit: "3,000 bookings/mo" },
-    CUSTOM: { setupFee: 198, monthlyMaint: 40, bookingsLimit: "> 3,000 bookings/mo" }
+    STARTER: { setupFee: 62, monthlyMaint: 12, bookingsLimit: "500 bookings/mo" },
+    GROWTH: { setupFee: 102, monthlyMaint: 20, bookingsLimit: "1,000 bookings/mo" },
+    VIP: { setupFee: 134, monthlyMaint: 28, bookingsLimit: "2,000 bookings/mo" },
+    CUSTOM: { setupFee: 198, monthlyMaint: 40, bookingsLimit: "> 2,000 bookings/mo" }
   }
 };
 function normalizeWorkcraftTier(rawTier) {
@@ -9843,7 +12080,7 @@ function verifyAuthoritativeWorkcraftPayment(params) {
   opsState.usedPaymentTids = opsState.usedPaymentTids.slice(0, 1e3);
   saveOpsState();
   const officialDestination = resolveOfficialWorkcraftDestination(params.method, effectiveCurrency);
-  const sha256Proof = `sha256:${crypto4.createHash("sha256").update(`${params.kind}:${params.salonId || "onboarding"}:${cleanTid}:${expectedAmount}:${effectiveCurrency}`).digest("hex").slice(0, 32)}`;
+  const sha256Proof = `sha256:${crypto5.createHash("sha256").update(`${params.kind}:${params.salonId || "onboarding"}:${cleanTid}:${expectedAmount}:${effectiveCurrency}`).digest("hex").slice(0, 32)}`;
   return {
     ok: true,
     normalizedTid: cleanTid,
@@ -9855,7 +12092,7 @@ function verifyAuthoritativeWorkcraftPayment(params) {
 }
 function recordSalonFinancialPayment(params) {
   const entry = {
-    id: `led-${Date.now()}-${crypto4.randomBytes(2).toString("hex")}`,
+    id: `led-${Date.now()}-${crypto5.randomBytes(2).toString("hex")}`,
     type: params.type,
     salonId: params.salonId,
     salonName: sanitizePlainText(params.salonName, 100) || "Partner Salon",
@@ -9864,7 +12101,7 @@ function recordSalonFinancialPayment(params) {
     currency: sanitizePlainText(params.currency, 8) || "PKR",
     method: sanitizePlainText(params.method, 80) || "Digital Gateway",
     referenceTid: sanitizePlainText(params.referenceTid, 80) || `TXN-${Date.now()}`,
-    proofHash: `sha256:${crypto4.createHash("sha256").update(`${params.salonId}:${params.referenceTid}:${Date.now()}`).digest("hex").slice(0, 16)}`,
+    proofHash: `sha256:${crypto5.createHash("sha256").update(`${params.salonId}:${params.referenceTid}:${Date.now()}`).digest("hex").slice(0, 16)}`,
     note: sanitizePlainText(params.note, 220),
     createdAt: (/* @__PURE__ */ new Date()).toISOString()
   };
@@ -9890,7 +12127,7 @@ function updateFounderReportPhone(phone) {
   return getFounderSettings();
 }
 function rotateFounderPairingKey() {
-  opsState.pairingKey = `WC-${crypto4.randomBytes(2).toString("hex").toUpperCase()}-LIVE`;
+  opsState.pairingKey = `WC-${crypto5.randomBytes(2).toString("hex").toUpperCase()}-LIVE`;
   opsState.pairingUpdatedAt = (/* @__PURE__ */ new Date()).toISOString();
   saveOpsState();
   return getFounderSettings();
@@ -9920,7 +12157,7 @@ function recordIncidentReport(params) {
   const occurredAt = (/* @__PURE__ */ new Date()).toISOString();
   const shouldAlertFounder = severity === "CRITICAL" || resolutionStatus === "NEEDS_FOUNDER_ACTION" || resolutionStatus === "AUTO_RESOLVED";
   const record = {
-    id: `inc-${Date.now().toString(36)}-${crypto4.randomBytes(2).toString("hex")}`,
+    id: `inc-${Date.now().toString(36)}-${crypto5.randomBytes(2).toString("hex")}`,
     role,
     area: sanitizePlainText(params.area || "Application UI", 80),
     route: sanitizePlainText(params.route || "/", 140),
@@ -10368,6 +12605,115 @@ function createApiApp(port = 3e3) {
     setSessionCookie(res, token, req);
     return res.json({ authenticated: true, user: verified.user });
   });
+  const ownerInviteOrigin = (req) => {
+    const proto = String(req.header("x-forwarded-proto") || req.protocol || "https").split(",")[0].trim();
+    const host = String(req.header("x-forwarded-host") || req.header("host") || "").split(",")[0].trim();
+    if (!/^https?$/.test(proto) || !/^[a-z0-9.-]+(:\d{1,5})?$/i.test(host)) return "";
+    return `${proto}://${host}`;
+  };
+  app2.post("/api/founder/owner-invites", requireAuth, requireRole("FOUNDER"), async (req, res) => {
+    const salonId = sanitizePlainText(req.body?.salonId, 80);
+    const ownerName = sanitizePlainText(req.body?.ownerName, 120);
+    const phone = normalizePhoneToE164(String(req.body?.ownerPhone ?? ""));
+    if (!salonId || !ownerName || !phone.ok) {
+      return res.status(400).json({ error: "Salon, owner name and a valid mobile number (with country code) are required." });
+    }
+    try {
+      const invite = await createOwnerInvite({
+        founder: req.authUser,
+        salonId,
+        ownerName,
+        ownerPhoneE164: phone.e164
+      });
+      const origin = ownerInviteOrigin(req);
+      return res.json({
+        ok: true,
+        inviteUrl: `${origin}/owner-join/${invite.token}`,
+        expiresAt: invite.expiresAt.toISOString()
+      });
+    } catch (err) {
+      if (err instanceof OwnerAccessError) {
+        const status = err.code === "FORBIDDEN" ? 403 : err.code === "SALON_NOT_FOUND" ? 404 : 400;
+        return res.status(status).json({ error: err.message });
+      }
+      console.error("Failed to create owner invite:", err);
+      return res.status(503).json({ error: "Owner invites are unavailable right now." });
+    }
+  });
+  app2.get("/api/owner-invites/:token", async (req, res) => {
+    const ipKey = extractClientIpKey(req.header("x-forwarded-for"), req.ip);
+    const rl = await enforceRateLimit(`owner-invite:inspect:${ipKey}`, 30, 300, { failClosedInProd: true });
+    if (rl.unavailable) return res.status(503).json({ error: "Security rate limiter unavailable." });
+    if (!rl.allowed) return res.status(429).json({ error: `Too many attempts. Try again in ${rl.retryAfterSec}s.` });
+    const token = req.params.token;
+    if (!isPlausibleInviteToken(token)) {
+      return res.status(404).json({ error: "This invite link is invalid or has expired." });
+    }
+    try {
+      const summary = await inspectOwnerInvite(token);
+      if (!summary) return res.status(404).json({ error: "This invite link is invalid or has expired." });
+      return res.json({ ok: true, salonName: summary.salonName, ownerName: summary.ownerName });
+    } catch (err) {
+      console.error("Failed to inspect owner invite:", err);
+      return res.status(503).json({ error: "Invite service unavailable. Please try again." });
+    }
+  });
+  app2.post("/api/owner-invites/:token/redeem", async (req, res) => {
+    const ipKey = extractClientIpKey(req.header("x-forwarded-for"), req.ip);
+    const rl = await enforceRateLimit(`owner-invite:redeem:${ipKey}`, 10, 300, { failClosedInProd: true });
+    if (rl.unavailable) return res.status(503).json({ error: "Security rate limiter unavailable." });
+    if (!rl.allowed) return res.status(429).json({ error: `Too many attempts. Try again in ${rl.retryAfterSec}s.` });
+    const token = req.params.token;
+    const pin = req.body?.pin;
+    if (!isPlausibleInviteToken(token)) {
+      return res.status(404).json({ error: "This invite link is invalid or has expired." });
+    }
+    if (!isValidOwnerPin(pin)) {
+      return res.status(400).json({ error: "Your PIN must be exactly 6 digits." });
+    }
+    if (isWeakOwnerPin(pin)) {
+      return res.status(400).json({ error: "That PIN is too easy to guess. Choose a different 6 digits." });
+    }
+    try {
+      const user = await redeemOwnerInvite(token, pin);
+      setSessionCookie(res, signSessionToken(user), req);
+      return res.json({ authenticated: true, user });
+    } catch (err) {
+      if (err instanceof OwnerAccessError) {
+        const status = err.code === "INVITE_INVALID" ? 404 : 409;
+        return res.status(status).json({ error: err.message });
+      }
+      console.error("Failed to redeem owner invite:", err);
+      return res.status(503).json({ error: "Invite service unavailable. Please try again." });
+    }
+  });
+  app2.post("/api/auth/owner-pin-login", async (req, res) => {
+    const ipKey = extractClientIpKey(req.header("x-forwarded-for"), req.ip);
+    const rl = await enforceRateLimit(`auth:owner-pin:${ipKey}`, 20, 300, { failClosedInProd: true });
+    if (rl.unavailable) return res.status(503).json({ error: "Security rate limiter unavailable." });
+    if (!rl.allowed) return res.status(429).json({ error: `Too many attempts. Try again in ${rl.retryAfterSec}s.` });
+    const phone = normalizePhoneToE164(String(req.body?.phone ?? ""));
+    const pin = req.body?.pin;
+    if (!phone.ok || !isValidOwnerPin(pin)) {
+      return res.status(401).json({ error: "Phone number or PIN is incorrect." });
+    }
+    try {
+      const result = await ownerPinLogin(phone.e164, pin);
+      if (result.ok) {
+        setSessionCookie(res, signSessionToken(result.user), req);
+        return res.json({ authenticated: true, user: result.user });
+      }
+      if (result.reason === "LOCKED") {
+        return res.status(429).json({
+          error: "Too many wrong PINs. This account is locked for 15 minutes. Ask the Founder for a new link if you forgot it."
+        });
+      }
+      return res.status(401).json({ error: "Phone number or PIN is incorrect." });
+    } catch (err) {
+      console.error("Owner PIN login failed:", err);
+      return res.status(503).json({ error: "Login is unavailable right now. Please try again." });
+    }
+  });
   app2.post("/api/auth/founder-webauthn/challenge", (req, res) => {
     const purpose = req.body?.purpose === "register" ? "register" : "login";
     if (purpose === "register") {
@@ -10558,7 +12904,7 @@ function createApiApp(port = 3e3) {
       if (!salonName || !whatsappPhone) {
         return res.status(400).json({ error: "Salon name and owner mobile number are required." });
       }
-      const newSalonId = `salon-${Date.now().toString(36)}-${crypto5.randomBytes(3).toString("hex")}`;
+      const newSalonId = `salon-${Date.now().toString(36)}-${crypto6.randomBytes(3).toString("hex")}`;
       const reg = registerSalonOwnerAccount({
         salonId: newSalonId,
         salonName,
@@ -10595,10 +12941,19 @@ function createApiApp(port = 3e3) {
         },
         derivePgActorFromAuthUser(reg.user, { targetSalonId: newSalonId })
       );
+      const onboardingActor = derivePgActorFromAuthUser(reg.user, { targetSalonId: newSalonId });
       if (barbers.length > 0) {
         syncSalonBarbers(newSalonId, barbers);
+        await syncSalonStylistsInPostgres(newSalonId, barbers, onboardingActor);
       }
       const finalState = getSalonConciergeState(newSalonId);
+      if (Array.isArray(finalState.settings.enabledServices) && finalState.settings.enabledServices.length > 0) {
+        await syncSalonServicesInPostgres(
+          newSalonId,
+          finalState.settings.enabledServices,
+          onboardingActor
+        );
+      }
       const token = signSessionToken(reg.user);
       setSessionCookie(res, token, req);
       return res.status(201).json({
@@ -10650,7 +13005,7 @@ function createApiApp(port = 3e3) {
       const apiKey = process.env.GEMINI_API_KEY;
       if (apiKey && apiKey.trim().length > 0 && detectedLanguage === "en") {
         try {
-          const ai = new GoogleGenAI2({
+          const ai = new GoogleGenAI3({
             apiKey: apiKey.trim(),
             httpOptions: {
               headers: {
@@ -10665,14 +13020,14 @@ Service name: "${rawText}"`,
             config: {
               responseMimeType: "application/json",
               responseSchema: {
-                type: Type2.OBJECT,
+                type: Type3.OBJECT,
                 properties: {
                   ur: {
-                    type: Type2.STRING,
+                    type: Type3.STRING,
                     description: "Natural Pakistani Urdu translation in Urdu script."
                   },
                   ar: {
-                    type: Type2.STRING,
+                    type: Type3.STRING,
                     description: "Natural Gulf/Standard Arabic translation in Arabic script."
                   }
                 },
@@ -10712,46 +13067,67 @@ Service name: "${rawText}"`,
       return res.status(500).json({ error: "Translation failed." });
     }
   });
-  app2.post("/api/translate-voice", requireAuth, async (req, res) => {
-    try {
-      const rawText = sanitizePlainText(req.body?.text, 1e3);
-      const audioBase64 = typeof req.body?.audioBase64 === "string" ? req.body.audioBase64.trim() : "";
-      const audioMimeType = typeof req.body?.audioMimeType === "string" ? sanitizePlainText(req.body.audioMimeType, 80) : "audio/webm;codecs=opus";
-      const targetLocaleRaw = sanitizePlainText(req.body?.targetLocale, 20);
-      const targetDialectRaw = sanitizePlainText(req.body?.targetDialect, 60);
-      if (!rawText && !audioBase64) {
-        return res.status(400).json({ error: "Compressed audio recording or message text is required." });
-      }
-      if (audioBase64.length > 3 * 1024 * 1024) {
-        return res.status(413).json({ error: "Compressed voice note exceeds size limit." });
-      }
-      const result = await translateAndSynthesizeVoice({
-        audioBase64,
-        audioMimeType,
-        text: rawText,
-        targetLocale: targetLocaleRaw || void 0,
-        targetDialect: targetDialectRaw || void 0
-      });
-      const usage = recordAiVoiceApiUsage(
-        result.translationSource !== "error",
-        result.ttsSource !== "unavailable"
-      );
-      if (result.translationSource === "error") {
-        return res.status(503).json({
+  app2.post(
+    "/api/translate-voice",
+    requireAuth,
+    requireRole("FOUNDER", "SALON_OWNER"),
+    async (req, res) => {
+      try {
+        const user = req.authUser;
+        const ipKey = extractClientIpKey(req.header("x-forwarded-for"), req.ip);
+        const rl = await enforceRateLimit(`voice:translate:${user.userId}:${ipKey}`, 30, 300, {
+          failClosedInProd: true
+        });
+        if (rl.unavailable) {
+          return res.status(503).json({
+            error: "Voice translation rate limiter unavailable."
+          });
+        }
+        if (!rl.allowed) {
+          res.setHeader("Retry-After", String(rl.retryAfterSec));
+          return res.status(429).json({
+            error: `Too many voice translation requests. Retry after ${rl.retryAfterSec}s.`
+          });
+        }
+        const rawText = sanitizePlainText(req.body?.text, 1e3);
+        const audioBase64 = typeof req.body?.audioBase64 === "string" ? req.body.audioBase64.trim() : "";
+        const audioMimeType = typeof req.body?.audioMimeType === "string" ? sanitizePlainText(req.body.audioMimeType, 80) : "audio/webm;codecs=opus";
+        const targetLocaleRaw = sanitizePlainText(req.body?.targetLocale, 20);
+        const targetDialectRaw = sanitizePlainText(req.body?.targetDialect, 60);
+        if (!rawText && !audioBase64) {
+          return res.status(400).json({ error: "Compressed audio recording or message text is required." });
+        }
+        if (audioBase64.length > 3 * 1024 * 1024) {
+          return res.status(413).json({ error: "Compressed voice note exceeds size limit." });
+        }
+        const result = await translateAndSynthesizeVoice({
+          audioBase64,
+          audioMimeType,
+          text: rawText,
+          targetLocale: targetLocaleRaw || void 0,
+          targetDialect: targetDialectRaw || void 0
+        });
+        const usage = recordAiVoiceApiUsage(
+          result.translationSource !== "error",
+          result.ttsSource !== "unavailable"
+        );
+        if (result.translationSource === "error") {
+          return res.status(503).json({
+            ...result,
+            error: result.translationError || "Voice translation failed.",
+            usage
+          });
+        }
+        return res.json({
           ...result,
-          error: result.translationError || "Voice translation failed.",
           usage
         });
+      } catch (err) {
+        console.error("Voice translation & TTS route error:", err);
+        return res.status(500).json({ error: "Voice translation failed." });
       }
-      return res.json({
-        ...result,
-        usage
-      });
-    } catch (err) {
-      console.error("Voice translation & TTS route error:", err);
-      return res.status(500).json({ error: "Voice translation failed." });
     }
-  });
+  );
   app2.post("/api/voice/tts", requireAuth, async (req, res) => {
     try {
       const text = sanitizePlainText(req.body?.text, 1500);
@@ -11040,9 +13416,9 @@ Service name: "${rawText}"`,
     }
     const timingSafeMatch = (candidate, expected) => {
       if (!candidate || !expected) return false;
-      const a = crypto5.createHash("sha256").update(candidate).digest();
-      const b = crypto5.createHash("sha256").update(expected).digest();
-      return crypto5.timingSafeEqual(a, b);
+      const a = crypto6.createHash("sha256").update(candidate).digest();
+      const b = crypto6.createHash("sha256").update(expected).digest();
+      return crypto6.timingSafeEqual(a, b);
     };
     const authHeader = (req.header("authorization") || "").trim();
     const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
@@ -11076,6 +13452,113 @@ Service name: "${rawText}"`,
       } catch (err) {
         console.error("Failed to get concierge state:", err);
         return res.status(500).json({ error: "Failed to load concierge state." });
+      }
+    }
+  );
+  app2.get("/api/salons/:salonId/stylist-performance", requireAuth, requireSalonTenantAccess(false), async (req, res) => {
+    try {
+      const salonId = req.params.salonId, actor = derivePgActorFromAuthUser(req.authUser, { targetSalonId: salonId });
+      const metrics = await getAllStylistPerformanceFromPostgres(salonId, actor);
+      if (!metrics) return res.status(503).json({ ok: false, error: "Performance database is unavailable." });
+      return res.json({ ok: true, scope: "LIFETIME", metrics });
+    } catch (err) {
+      if (err instanceof PgContextError) return res.status(403).json({ ok: false, error: err.message });
+      console.error("Failed to load stylist performance:", err);
+      return res.status(500).json({ ok: false, error: "Failed to load stylist performance." });
+    }
+  });
+  app2.get(
+    "/api/salons/:salonId/bookings",
+    requireAuth,
+    requireSalonTenantAccess(false),
+    async (req, res) => {
+      try {
+        const { salonId } = req.params;
+        const actor = derivePgActorFromAuthUser(req.authUser, { targetSalonId: salonId });
+        const data = await listSalonBookingsFromPostgres(salonId, actor);
+        if (!data) {
+          return res.status(503).json({ ok: false, error: "Booking database is unavailable." });
+        }
+        return res.json({
+          ok: true,
+          bookings: data.bookings,
+          auditLog: data.auditLog,
+          timezoneIana: data.timezoneIana
+        });
+      } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ ok: false, error: err.message });
+        }
+        console.error("Failed to list salon bookings:", err);
+        return res.status(500).json({ ok: false, error: "Failed to load bookings." });
+      }
+    }
+  );
+  app2.get(
+    "/api/salons/:salonId/booking-history",
+    requireAuth,
+    requireSalonTenantAccess(false),
+    async (req, res) => {
+      try {
+        const { salonId } = req.params;
+        const actor = derivePgActorFromAuthUser(req.authUser, {
+          targetSalonId: salonId
+        });
+        const cursorStartsAt = typeof req.query.cursorStartsAt === "string" ? req.query.cursorStartsAt : void 0;
+        const cursorId = typeof req.query.cursorId === "string" ? req.query.cursorId : void 0;
+        if (cursorStartsAt && !cursorId || !cursorStartsAt && cursorId || cursorStartsAt && Number.isNaN(Date.parse(cursorStartsAt))) {
+          return res.status(400).json({
+            ok: false,
+            error: "Invalid history pagination cursor."
+          });
+        }
+        const data = await listSalonBookingHistoryFromPostgres(
+          salonId,
+          actor,
+          cursorStartsAt && cursorId ? { startsAtIso: cursorStartsAt, id: cursorId } : void 0
+        );
+        if (!data) {
+          return res.status(503).json({
+            ok: false,
+            error: "Appointment history database is unavailable."
+          });
+        }
+        return res.json({
+          ok: true,
+          bookings: data.bookings,
+          timezoneIana: data.timezoneIana,
+          hasMore: data.hasMore,
+          nextCursor: data.nextCursor
+        });
+      } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ ok: false, error: err.message });
+        }
+        console.error("Failed to list salon appointment history:", err);
+        return res.status(500).json({
+          ok: false,
+          error: "Failed to load appointment history."
+        });
+      }
+    }
+  );
+  app2.get(
+    "/api/salons/:salonId/public-profile",
+    requireAuth,
+    requireSalonTenantAccess(false),
+    async (req, res) => {
+      try {
+        const { salonId } = req.params;
+        const actor = derivePgActorFromAuthUser(req.authUser, { targetSalonId: salonId });
+        const profile = await getSalonPublicProfile(salonId, actor);
+        if (!profile) return res.status(404).json({ ok: false, error: "Salon not found." });
+        return res.json({ ok: true, publicCode: profile.publicCode, salonName: profile.salonName });
+      } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ ok: false, error: err.message });
+        }
+        console.error("Failed to load salon public profile:", err);
+        return res.status(503).json({ ok: false, error: "Salon profile is unavailable right now." });
       }
     }
   );
@@ -11260,9 +13743,16 @@ Service name: "${rawText}"`,
       }
       const rawLang = typeof req.query.lang === "string" ? req.query.lang : void 0;
       const lang = rawLang ? sanitizeClientLang(rawLang) : void 0;
-      const config = getCustomerExperienceConfig(salonId, activeToken, lang);
+      const config = await getCustomerExperienceConfigAsync(salonId, activeToken, lang);
       return res.json(config);
     } catch (err) {
+      if (err instanceof DatabaseUnavailableError || err instanceof BookingLifecycleError) {
+        return res.status(err.statusCode).json({
+          ok: false,
+          code: err instanceof DatabaseUnavailableError ? err.code : "DB_UNAVAILABLE",
+          error: err.message
+        });
+      }
       console.error("Customer experience config error:", err);
       return res.status(500).json({ error: "Failed to load salon experience." });
     }
@@ -11278,9 +13768,10 @@ Service name: "${rawText}"`,
       await resolveSalonIdByPublicCodeAsync(salonCode);
       const body = req.body || {};
       const preferredLanguage = typeof body.preferredLanguage === "string" ? sanitizeClientLang(body.preferredLanguage) : void 0;
-      const saved = saveFirstTimeClientProfile(salonCode, {
+      const saved = await saveFirstTimeClientProfileAsync(salonCode, {
         name: String(body.name || ""),
         phone: String(body.phone || ""),
+        countryCode: typeof body.countryCode === "string" ? body.countryCode : void 0,
         preferredLanguage,
         marketingOptIn: Boolean(body.marketingOptIn)
       });
@@ -11293,9 +13784,17 @@ Service name: "${rawText}"`,
         publicCode: saved.publicCode,
         personalReturningShareUrl: saved.personalReturningShareUrl,
         availableLanguages: saved.availableLanguages,
-        returningClient: saved.returningClient
+        returningClient: saved.returningClient,
+        whatsappLinkAutoSent: saved.whatsappLinkAutoSent
       });
     } catch (err) {
+      if (err instanceof DatabaseUnavailableError || err instanceof BookingLifecycleError) {
+        return res.status(err.statusCode).json({
+          ok: false,
+          code: err instanceof DatabaseUnavailableError ? err.code : "DB_UNAVAILABLE",
+          error: err.message
+        });
+      }
       console.error("Save first-time client profile error:", err);
       return res.status(500).json({ ok: false, error: "Could not save client details." });
     }
@@ -11326,6 +13825,13 @@ Service name: "${rawText}"`,
       });
       return res.json(outcome);
     } catch (err) {
+      if (err instanceof DatabaseUnavailableError || err instanceof BookingLifecycleError) {
+        return res.status(err.statusCode).json({
+          ok: false,
+          code: err instanceof DatabaseUnavailableError ? err.code : "DB_UNAVAILABLE",
+          error: err.message
+        });
+      }
       console.error("Customer message handler error:", err);
       return res.status(500).json({ error: "Failed to handle customer message." });
     }
@@ -11346,6 +13852,13 @@ Service name: "${rawText}"`,
       const durationMins = Number(req.query.durationMins || 40);
       const serviceIdsRaw = typeof req.query.serviceIds === "string" ? req.query.serviceIds : "";
       const serviceIds = serviceIdsRaw ? serviceIdsRaw.split(",").map((s) => sanitizePlainText(s, 60)).filter(Boolean) : void 0;
+      if (!serviceIds?.length) {
+        return res.status(400).json({
+          ok: false,
+          code: "VALIDATION_ERROR",
+          error: "Select at least one active service to check available times."
+        });
+      }
       const isDemo = req.query.isDemo === "true" || req.query.isDemo === "1";
       const demoBusyBarber = isDemo && typeof req.query.demoBusyBarber === "string" ? req.query.demoBusyBarber : void 0;
       const demoBusyTimeSlot = isDemo && typeof req.query.demoBusyTimeSlot === "string" ? req.query.demoBusyTimeSlot : void 0;
@@ -11362,6 +13875,9 @@ Service name: "${rawText}"`,
     } catch (err) {
       if (err instanceof PgContextError) {
         return res.status(403).json({ error: err.message });
+      }
+      if (err instanceof DatabaseUnavailableError) {
+        return res.status(err.statusCode).json({ ok: false, code: err.code, error: err.message });
       }
       if (err instanceof BookingLifecycleError) {
         return res.status(err.statusCode).json({ error: err.message });
@@ -11398,6 +13914,13 @@ Service name: "${rawText}"`,
       }
       return res.status(result.statusCode).json(result.payload);
     } catch (err) {
+      if (err instanceof DatabaseUnavailableError || err instanceof BookingLifecycleError) {
+        return res.status(err.statusCode).json({
+          ok: false,
+          code: err instanceof DatabaseUnavailableError ? err.code : "DB_UNAVAILABLE",
+          error: err.message
+        });
+      }
       console.error("Customer Flow booking error:", err);
       return res.status(500).json({ ok: false, error: "Failed to submit booking." });
     }
@@ -11418,10 +13941,175 @@ Service name: "${rawText}"`,
       }
       return res.json(payload);
     } catch (err) {
+      if (err instanceof DatabaseUnavailableError || err instanceof BookingLifecycleError) {
+        return res.status(err.statusCode).json({
+          ok: false,
+          code: err instanceof DatabaseUnavailableError ? err.code : "DB_UNAVAILABLE",
+          error: err.message
+        });
+      }
       console.error("Public deal load error:", err);
       return res.status(500).json({ error: "Failed to load deal details." });
     }
   });
+  const resolveReviewClientId = (req, salonCode, salonId) => {
+    const queryToken = typeof req.query.c === "string" ? req.query.c.trim() : "";
+    const cookieToken = parseCookieHeader(req.header("cookie"))[getCustomerCookieName(salonCode)] || "";
+    const token = queryToken || cookieToken;
+    if (!token) return "";
+    return verifyCustomerRecognizeToken(token, salonId)?.clientId || "";
+  };
+  app2.get("/api/public/salons/:salonCode/pending-review", async (req, res) => {
+    try {
+      const ipKey = extractClientIpKey(req.header("x-forwarded-for"), req.ip);
+      const rl = await enforceRateLimit(`pub:rvget:${ipKey}`, 60, 60);
+      if (!rl.allowed) {
+        return res.status(429).json({ ok: false, error: "Too many requests." });
+      }
+      const salonCode = sanitizePlainText(req.params.salonCode, 60);
+      const salonId = await resolveSalonIdByPublicCodeAsync(salonCode);
+      if (!salonId) {
+        return res.status(404).json({ ok: false, error: "Salon booking link not found." });
+      }
+      const clientId = resolveReviewClientId(req, salonCode, salonId);
+      if (!clientId || !isPostgresConfigured()) {
+        return res.json({ ok: true, pending: null });
+      }
+      const pending = await getPendingReviewFromPostgres(salonCode, clientId);
+      return res.json({ ok: true, pending });
+    } catch (err) {
+      if (err instanceof PgContextError) {
+        return res.status(403).json({ ok: false, error: err.message });
+      }
+      console.error("Pending review lookup error:", err);
+      return res.status(500).json({ ok: false, error: "Failed to load review request." });
+    }
+  });
+  app2.post("/api/public/salons/:salonCode/review", async (req, res) => {
+    try {
+      const ipKey = extractClientIpKey(req.header("x-forwarded-for"), req.ip);
+      const rl = await enforceRateLimit(`pub:rvpost:${ipKey}`, 20, 60);
+      if (!rl.allowed) {
+        return res.status(429).json({ ok: false, error: "Too many requests. Please wait." });
+      }
+      const action = sanitizePlainText(req.body?.action, 20).toUpperCase();
+      if (!["RATE", "SKIP", "DIDNT_VISIT", "GOOGLE_CLICK"].includes(action)) {
+        return res.status(400).json({ ok: false, error: "Unknown action." });
+      }
+      const rating = Number(req.body?.rating);
+      if (action === "RATE" && !(Number.isInteger(rating) && rating >= 1 && rating <= 5)) {
+        return res.status(400).json({ ok: false, error: "Rating must be 1 to 5." });
+      }
+      const salonCode = sanitizePlainText(req.params.salonCode, 60);
+      const salonId = await resolveSalonIdByPublicCodeAsync(salonCode);
+      if (!salonId) {
+        return res.status(404).json({ ok: false, error: "Salon booking link not found." });
+      }
+      const clientId = resolveReviewClientId(req, salonCode, salonId);
+      if (!clientId) {
+        return res.status(401).json({ ok: false, error: "Open your personal booking link to rate your visit." });
+      }
+      const result = await recordReviewResponseInPostgres({
+        publicCode: salonCode,
+        clientId,
+        bookingId: sanitizePlainText(req.body?.bookingId, 60),
+        action,
+        rating: action === "RATE" ? rating : void 0,
+        feedback: sanitizePlainText(req.body?.feedback, 600)
+      });
+      if (!result.ok) {
+        return res.status(result.statusCode).json({ ok: false, error: result.error });
+      }
+      return res.json({ ok: true });
+    } catch (err) {
+      if (err instanceof PgContextError) {
+        return res.status(403).json({ ok: false, error: err.message });
+      }
+      console.error("Review submit error:", err);
+      return res.status(500).json({ ok: false, error: "Failed to save your rating." });
+    }
+  });
+  app2.get(
+    "/api/salons/:salonId/review-feedback",
+    requireAuth,
+    requireSalonTenantAccess(false),
+    async (req, res) => {
+      try {
+        const { salonId } = req.params;
+        const actor = derivePgActorFromAuthUser(
+          req.authUser,
+          { targetSalonId: salonId }
+        );
+        const data = await listReviewFeedbackFromPostgres(
+          salonId,
+          actor
+        );
+        if (!data) {
+          return res.status(503).json({
+            ok: false,
+            error: "Feedback database is unavailable."
+          });
+        }
+        return res.json({ ok: true, ...data });
+      } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({
+            ok: false,
+            error: err.message
+          });
+        }
+        console.error("Failed to list review feedback:", err);
+        return res.status(500).json({
+          ok: false,
+          error: "Failed to load feedback."
+        });
+      }
+    }
+  );
+  app2.get(
+    "/api/salons/:salonId/stylist-performance",
+    requireAuth,
+    requireSalonTenantAccess(false),
+    async (req, res) => {
+      try {
+        const { salonId } = req.params;
+        const periodValue = String(req.query.period || "MONTHLY").toUpperCase();
+        if (!["MONTHLY", "YEARLY", "LIFETIME"].includes(periodValue)) {
+          return res.status(400).json({
+            ok: false,
+            error: "Invalid performance period."
+          });
+        }
+        const period = periodValue;
+        const stylistId = typeof req.query.stylistId === "string" ? req.query.stylistId : null;
+        const actor = derivePgActorFromAuthUser(req.authUser, {
+          targetSalonId: salonId
+        });
+        const data = await getStylistPerformanceFromPostgres(
+          salonId,
+          actor,
+          period,
+          stylistId
+        );
+        if (!data) {
+          return res.status(503).json({
+            ok: false,
+            error: "Stylist performance database is unavailable or the salon was not found."
+          });
+        }
+        return res.json({ ok: true, ...data });
+      } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ ok: false, error: err.message });
+        }
+        console.error("Failed to load stylist performance:", err);
+        return res.status(500).json({
+          ok: false,
+          error: "Failed to load stylist performance."
+        });
+      }
+    }
+  );
   app2.get("/api/public/bookings/:token", async (req, res) => {
     try {
       const ipKey = extractClientIpKey(req.header("x-forwarded-for"), req.ip);
@@ -11443,6 +14131,33 @@ Service name: "${rawText}"`,
       }
       console.error("Public booking lookup error:", err);
       return res.status(500).json({ ok: false, error: "Failed to load booking." });
+    }
+  });
+  app2.get("/api/public/bookings/:token/availability", async (req, res) => {
+    try {
+      const ipKey = extractClientIpKey(req.header("x-forwarded-for"), req.ip);
+      const rl = await enforceRateLimit(`pub:bavail:${ipKey}`, 120, 60);
+      if (!rl.allowed) {
+        return res.status(429).json({ ok: false, error: "Too many requests. Please wait." });
+      }
+      const date = typeof req.query.date === "string" ? req.query.date : "";
+      const availability = await getRescheduleAvailabilityByAccessToken(req.params.token, date);
+      if (!availability) {
+        return res.status(404).json({ ok: false, error: "Booking link is invalid, expired, or revoked." });
+      }
+      return res.json(availability);
+    } catch (err) {
+      if (err instanceof PgContextError) {
+        return res.status(403).json({ ok: false, error: err.message });
+      }
+      if (err instanceof DatabaseUnavailableError) {
+        return res.status(err.statusCode).json({ ok: false, code: err.code, error: err.message });
+      }
+      if (err instanceof BookingLifecycleError) {
+        return res.status(err.statusCode).json({ ok: false, error: err.message });
+      }
+      console.error("Reschedule availability error:", err);
+      return res.status(500).json({ ok: false, error: "Failed to calculate availability." });
     }
   });
   app2.post("/api/public/bookings/:token/reschedule", async (req, res) => {
@@ -11589,7 +14304,7 @@ Service name: "${rawText}"`,
       if (!rawBody || !sigHeader.startsWith("sha256=")) {
         return res.status(401).json({ error: "Missing Meta webhook signature." });
       }
-      const expectedSig = "sha256=" + crypto5.createHmac("sha256", appSecret).update(rawBody).digest("hex");
+      const expectedSig = "sha256=" + crypto6.createHmac("sha256", appSecret).update(rawBody).digest("hex");
       if (sigHeader !== expectedSig) {
         return res.status(401).json({ error: "Invalid Meta webhook signature." });
       }
@@ -11672,11 +14387,20 @@ Service name: "${rawText}"`,
     "/api/salons/:salonId/stylist-leaves",
     requireAuth,
     requireSalonTenantAccess(false),
-    (req, res) => {
+    async (req, res) => {
       try {
-        const state = addStylistLeave(req.params.salonId, req.body || {});
+        const actor = derivePgActorFromAuthUser(req.authUser, {
+          targetSalonId: req.params.salonId
+        });
+        const state = await addStylistLeave(req.params.salonId, req.body || {}, actor);
         return res.status(201).json(state);
       } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ error: err.message });
+        }
+        if (err instanceof BookingLifecycleError) {
+          return res.status(err.statusCode).json({ error: err.message });
+        }
         const msg = err instanceof Error ? err.message : "Failed to save stylist leave.";
         return res.status(400).json({ error: msg });
       }
@@ -11686,12 +14410,27 @@ Service name: "${rawText}"`,
     "/api/salons/:salonId/stylist-leaves/:leaveId",
     requireAuth,
     requireSalonTenantAccess(false),
-    (req, res) => {
-      const state = removeStylistLeave(
-        req.params.salonId,
-        sanitizePlainText(req.params.leaveId, 60)
-      );
-      return res.json(state);
+    async (req, res) => {
+      try {
+        const actor = derivePgActorFromAuthUser(req.authUser, {
+          targetSalonId: req.params.salonId
+        });
+        const state = await removeStylistLeave(
+          req.params.salonId,
+          sanitizePlainText(req.params.leaveId, 60),
+          actor
+        );
+        return res.json(state);
+      } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ error: err.message });
+        }
+        if (err instanceof BookingLifecycleError) {
+          return res.status(err.statusCode).json({ error: err.message });
+        }
+        console.error("Delete stylist leave error:", err);
+        return res.status(500).json({ error: "Failed to remove stylist leave." });
+      }
     }
   );
   app2.post(
@@ -11702,7 +14441,10 @@ Service name: "${rawText}"`,
       try {
         const { salonId, bookingId } = req.params;
         const rawStatus = sanitizePlainText(req.body?.status, 24).toUpperCase();
-        const nextStatus = rawStatus === "IN_CHAIR" ? "IN_CHAIR" : rawStatus === "COMPLETED" ? "COMPLETED" : rawStatus === "CANCELED" ? "CANCELED" : "CONFIRMED";
+        if (!["CONFIRMED", "IN_CHAIR", "COMPLETED", "CANCELED", "NO_SHOW"].includes(rawStatus)) {
+          return res.status(400).json({ error: "Invalid appointment status." });
+        }
+        const nextStatus = rawStatus;
         const actor = derivePgActorFromAuthUser(req.authUser, { targetSalonId: salonId });
         const outcome = await updateAppointmentStatus(
           salonId,
@@ -11812,27 +14554,38 @@ Service name: "${rawText}"`,
     "/api/salons/:salonId/chair-locks",
     requireAuth,
     requireSalonTenantAccess(false),
-    (req, res) => {
+    async (req, res) => {
       try {
         const { salonId } = req.params;
         const body = req.body || {};
         if (!body.barberName || !body.startTimeSlot || !body.endTimeSlot) {
           return res.status(400).json({ error: "barberName, startTimeSlot, and endTimeSlot are required." });
         }
-        const result = addChairLock(salonId, {
-          barberName: String(body.barberName),
-          chairLabel: typeof body.chairLabel === "string" ? body.chairLabel : void 0,
-          startTimeSlot: String(body.startTimeSlot),
-          endTimeSlot: String(body.endTimeSlot),
-          startMinutes: Number(body.startMinutes ?? 0),
-          endMinutes: Number(body.endMinutes ?? 30),
-          durationMins: Number(body.durationMins ?? 30),
-          source: body.source === "VOICE" ? "VOICE" : "QUICK_PILL",
-          transcript: typeof body.transcript === "string" ? body.transcript : void 0,
-          barbers: Array.isArray(body.barbers) ? body.barbers : void 0
-        });
+        const actor = derivePgActorFromAuthUser(req.authUser, { targetSalonId: salonId });
+        const result = await addChairLock(
+          salonId,
+          {
+            barberName: String(body.barberName),
+            chairLabel: typeof body.chairLabel === "string" ? body.chairLabel : void 0,
+            startTimeSlot: String(body.startTimeSlot),
+            endTimeSlot: String(body.endTimeSlot),
+            startMinutes: Number(body.startMinutes ?? 0),
+            endMinutes: Number(body.endMinutes ?? 30),
+            durationMins: Number(body.durationMins ?? 30),
+            source: body.source === "VOICE" ? "VOICE" : "QUICK_PILL",
+            transcript: typeof body.transcript === "string" ? body.transcript : void 0,
+            barbers: Array.isArray(body.barbers) ? body.barbers : void 0
+          },
+          actor
+        );
         return res.json(result);
       } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ error: err.message });
+        }
+        if (err instanceof BookingLifecycleError) {
+          return res.status(err.statusCode).json({ error: err.message });
+        }
         console.error("Add chair lock error:", err);
         return res.status(500).json({ error: "Failed to create chair lock." });
       }
@@ -11842,14 +14595,48 @@ Service name: "${rawText}"`,
     "/api/salons/:salonId/chair-locks/:lockId",
     requireAuth,
     requireSalonTenantAccess(false),
-    (req, res) => {
+    async (req, res) => {
       try {
         const { salonId, lockId } = req.params;
-        const state = removeChairLock(salonId, sanitizePlainText(lockId, 60));
+        const actor = derivePgActorFromAuthUser(req.authUser, { targetSalonId: salonId });
+        const state = await removeChairLock(salonId, sanitizePlainText(lockId, 60), actor);
         return res.json(state);
       } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ error: err.message });
+        }
+        if (err instanceof BookingLifecycleError) {
+          return res.status(err.statusCode).json({ error: err.message });
+        }
         console.error("Delete chair lock error:", err);
         return res.status(500).json({ error: "Failed to remove chair lock." });
+      }
+    }
+  );
+  app2.get(
+    "/api/salons/:salonId/barbers",
+    requireAuth,
+    requireSalonTenantAccess(false),
+    async (req, res) => {
+      try {
+        const { salonId } = req.params;
+        const actor = derivePgActorFromAuthUser(
+          req.authUser,
+          { targetSalonId: salonId }
+        );
+        const [barbers, stylists] = await Promise.all([
+          listActiveSalonStylistsInPostgres(salonId, actor),
+          listActiveSalonStylistRecordsInPostgres(salonId, actor)
+        ]);
+        return res.json({ barbers, stylists });
+      } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ error: err.message });
+        }
+        console.error("Load barbers error:", err);
+        return res.status(500).json({
+          error: "Failed to load barbers."
+        });
       }
     }
   );
@@ -11857,15 +14644,36 @@ Service name: "${rawText}"`,
     "/api/salons/:salonId/barbers",
     requireAuth,
     requireSalonTenantAccess(false),
-    (req, res) => {
+    async (req, res) => {
       try {
         const { salonId } = req.params;
         const barbers = Array.isArray(req.body?.barbers) ? req.body.barbers : [];
-        const state = syncSalonBarbers(salonId, barbers);
+        const cleanedBarbers = barbers.map((name) => typeof name === "string" ? sanitizePlainText(name, 60) : "").filter(Boolean);
+        if (cleanedBarbers.length === 0) {
+          return res.status(400).json({ error: "At least one active stylist is required." });
+        }
+        const normalizedNames = cleanedBarbers.map((name) => name.toLocaleLowerCase());
+        if (new Set(normalizedNames).size !== normalizedNames.length) {
+          return res.status(400).json({ error: "Stylist names must be unique." });
+        }
+        const actor = derivePgActorFromAuthUser(req.authUser, { targetSalonId: salonId });
+        const salonTier = getSalonConciergeState(salonId).settings.packageTier;
+        const activeStylistLimit = salonTier === "STARTER" ? 2 : salonTier === "PRO" ? 4 : salonTier === "PRO++" ? 7 : 30;
+        await syncSalonStylistsInPostgres(salonId, cleanedBarbers, actor, {
+          activeStylistLimit,
+          chairAssignments: req.body?.chairAssignments && typeof req.body.chairAssignments === "object" ? req.body.chairAssignments : {},
+          rename: req.body?.rename && typeof req.body.rename.from === "string" && typeof req.body.rename.to === "string" ? { from: req.body.rename.from, to: req.body.rename.to } : void 0
+        });
+        const state = syncSalonBarbers(salonId, cleanedBarbers);
         return res.json(state);
       } catch (err) {
-        console.error("Sync barbers error:", err);
-        return res.status(500).json({ error: "Failed to sync barbers." });
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ error: err.message });
+        }
+        console.error("Save barbers error:", err);
+        return res.status(500).json({
+          error: "Failed to save salon staff."
+        });
       }
     }
   );
@@ -12184,33 +14992,66 @@ Service name: "${rawText}"`,
     "/api/salons/:salonId/walkin-queue",
     requireAuth,
     requireSalonTenantAccess(false),
-    (req, res) => {
-      const { salonId } = req.params;
-      const body = req.body || {};
-      const clientName = sanitizePlainText(body.clientName, 80);
-      if (!clientName) {
-        return res.status(400).json({ error: "Walk-in client name is required." });
+    async (req, res) => {
+      try {
+        const { salonId } = req.params;
+        const body = req.body || {};
+        const clientName = sanitizePlainText(body.clientName, 80);
+        if (!clientName) {
+          return res.status(400).json({ error: "Walk-in client name is required." });
+        }
+        const actor = derivePgActorFromAuthUser(req.authUser, { targetSalonId: salonId });
+        const state = await addWalkInQueueItem(
+          salonId,
+          {
+            clientName,
+            phone: typeof body.phone === "string" ? body.phone : "",
+            service: typeof body.service === "string" ? body.service : "Express Service",
+            assignedStaff: typeof body.assignedStaff === "string" ? body.assignedStaff : void 0,
+            etaMinutes: Number(body.etaMinutes || 15)
+          },
+          actor
+        );
+        return res.status(201).json(state);
+      } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ error: err.message });
+        }
+        if (err instanceof BookingLifecycleError) {
+          return res.status(err.statusCode).json({ error: err.message });
+        }
+        console.error("Add walk-in error:", err);
+        return res.status(500).json({ error: "Failed to add walk-in." });
       }
-      const state = addWalkInQueueItem(salonId, {
-        clientName,
-        phone: typeof body.phone === "string" ? body.phone : "",
-        service: typeof body.service === "string" ? body.service : "Express Service",
-        assignedStaff: typeof body.assignedStaff === "string" ? body.assignedStaff : void 0,
-        etaMinutes: Number(body.etaMinutes || 15)
-      });
-      return res.status(201).json(state);
     }
   );
   app2.patch(
     "/api/salons/:salonId/walkin-queue/:itemId",
     requireAuth,
     requireSalonTenantAccess(false),
-    (req, res) => {
-      const { salonId, itemId } = req.params;
-      const rawStatus = sanitizePlainText(req.body?.status, 20).toUpperCase();
-      const status = rawStatus === "SEATED" ? "SEATED" : rawStatus === "NOTIFIED" ? "NOTIFIED" : "WAITING";
-      const state = updateWalkInQueueStatus(salonId, sanitizePlainText(itemId, 60), status);
-      return res.json(state);
+    async (req, res) => {
+      try {
+        const { salonId, itemId } = req.params;
+        const rawStatus = sanitizePlainText(req.body?.status, 20).toUpperCase();
+        const status = rawStatus === "SEATED" ? "SEATED" : rawStatus === "NOTIFIED" ? "NOTIFIED" : "WAITING";
+        const actor = derivePgActorFromAuthUser(req.authUser, { targetSalonId: salonId });
+        const state = await updateWalkInQueueStatus(
+          salonId,
+          sanitizePlainText(itemId, 60),
+          status,
+          actor
+        );
+        return res.json(state);
+      } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ error: err.message });
+        }
+        if (err instanceof BookingLifecycleError) {
+          return res.status(err.statusCode).json({ error: err.message });
+        }
+        console.error("Update walk-in error:", err);
+        return res.status(500).json({ error: "Failed to update walk-in." });
+      }
     }
   );
   app2.post(
@@ -12325,6 +15166,19 @@ Service name: "${rawText}"`,
   );
   app2.use(
     (err, req, res, _next) => {
+      const bodyErr = err;
+      if (bodyErr?.type === "entity.too.large" || bodyErr?.status === 413 || bodyErr?.statusCode === 413) {
+        if (!res.headersSent) {
+          return res.status(413).json({ error: "Request payload exceeds size limit." });
+        }
+        return;
+      }
+      if (bodyErr?.type === "entity.parse.failed" || bodyErr?.status === 400 || bodyErr?.statusCode === 400) {
+        if (!res.headersSent) {
+          return res.status(400).json({ error: "Invalid JSON request body." });
+        }
+        return;
+      }
       const msg = err instanceof Error ? err.message : String(err || "Unhandled API exception");
       const incident = recordIncidentReport({
         role: "SYSTEM",

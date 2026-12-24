@@ -95,6 +95,7 @@ interface PublicQrRegistration {
 
 interface BookingRecord {
   id: string;
+  appointmentDate?: string;
   clientName: string;
   barberName: string;
   phone: string;
@@ -1784,8 +1785,10 @@ interface SalonOwnerDashboardProps {
   salonCategory?: 'MENS' | 'LADIES';
   onboardedData?: OnboardedSalonPayload | null;
   isFounderInspector?: boolean;
-  sectionMode?: 'LIVE' | 'PASSES' | 'VOICE' | 'MANAGE';
-  onSectionModeChange?: (mode: 'LIVE' | 'PASSES' | 'VOICE' | 'MANAGE') => void;
+  sectionMode?: 'LIVE' | 'HISTORY' | 'UPCOMING' | 'PASSES' | 'VOICE' | 'MANAGE';
+onSectionModeChange?: (
+  mode: 'LIVE' | 'HISTORY' | 'UPCOMING' | 'PASSES' | 'VOICE' | 'MANAGE'
+) => void;
   onOwnerLangChange?: (lang: 'en' | 'ur' | 'ar') => void;
   externalHardwareAction?: { type: 'WAKE' | 'AUX' | 'TEST_SPEAKER'; seq: number } | null;
   onHardwareStatusSync?: (status: {
@@ -1928,10 +1931,20 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
     (p) => p.setupFee > currentPackage.setupFee
   );
 
-  // Four-Mode Architecture: LIVE (Daily Floor) | PASSES (Prepaid & Bridal) | VOICE (Founder Voice Help & Log) | MANAGE (Rules & Setup)
-  const [internalSectionMode, setInternalSectionMode] = useState<'LIVE' | 'PASSES' | 'VOICE' | 'MANAGE'>('LIVE');
+     // Six-Mode Architecture: LIVE | HISTORY | UPCOMING | PASSES | VOICE | MANAGE
+  type OwnerSectionMode =
+    | 'LIVE'
+    | 'HISTORY'
+    | 'UPCOMING'
+    | 'PASSES'
+    | 'VOICE'
+    | 'MANAGE';
+
+  const [internalSectionMode, setInternalSectionMode] =
+    useState<OwnerSectionMode>('LIVE');
   const currentSectionMode = sectionMode ?? internalSectionMode;
-  const setSectionMode = (mode: 'LIVE' | 'PASSES' | 'VOICE' | 'MANAGE') => {
+
+  const setSectionMode = (mode: OwnerSectionMode) => {
     setInternalSectionMode(mode);
     onSectionModeChange?.(mode);
   };
@@ -3532,6 +3545,225 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
 
   // Authoritative salon bookings are loaded from PostgreSQL; no fabricated sample appointments.
   const [bookings, setBookings] = useState<BookingRecord[]>([]);
+    // Appointment History is loaded separately from the live booking feed.
+  const [historyBookings, setHistoryBookings] = useState<BookingRecord[]>([]);
+  const [historyCursor, setHistoryCursor] = useState<{
+    startsAtIso: string;
+    id: string;
+  } | null>(null);
+  const [historyHasMore, setHistoryHasMore] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historyReloadKey, setHistoryReloadKey] = useState(0);
+    type HistoryApiBooking = {
+    id: string;
+    bookingRef: string;
+    clientName: string;
+    clientPhone: string;
+    stylistName: string;
+    servicesSnapshot: Array<{ name: string }>;
+    totalPrice: number;
+    totalDurationMins: number;
+    startsAtIso: string;
+    endsAtIso: string;
+    source: string;
+    status: BookingRecord['status'];
+  };
+
+  const historyRequestVersionRef = useRef(0);
+
+  const mapHistoryBookings = (
+    rows: HistoryApiBooking[],
+    timezoneIana: string
+  ): BookingRecord[] => {
+    return rows.map((booking) => {
+      const date = new Date(booking.startsAtIso);
+      const timezone = timezoneIana || 'Asia/Karachi';
+
+      const dateParts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: timezone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).formatToParts(date);
+
+      const getPart = (parts: Intl.DateTimeFormatPart[], type: string) =>
+        parts.find((part) => part.type === type)?.value || '';
+
+      const dateLabel = [
+        getPart(dateParts, 'year'),
+        getPart(dateParts, 'month'),
+        getPart(dateParts, 'day'),
+      ].join('-');
+
+      const timeParts = new Intl.DateTimeFormat('en-US', {
+        timeZone: timezone,
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+      }).formatToParts(date);
+
+      const timeLabel =
+        `${getPart(timeParts, 'hour')}:${getPart(timeParts, 'minute')} ` +
+        getPart(timeParts, 'dayPeriod');
+
+      const sourceType: BookingRecord['sourceType'] =
+        booking.source === 'WEB_QR' ? 'WEB_QR'
+        : booking.source === 'WEB_LINK' ? 'WEB_LINK'
+        : booking.source === 'FB_AD' ? 'FB_AD'
+        : booking.source === 'IG_AD' ? 'IG_AD'
+        : booking.source === 'TIKTOK_AD' ? 'TIKTOK_AD'
+        : 'OWNER_WALKIN';
+
+      return {
+        id: booking.bookingRef || booking.id,
+        appointmentDate: dateLabel,
+        clientName: booking.clientName,
+        barberName: booking.stylistName,
+        phone: booking.clientPhone,
+        service: Array.isArray(booking.servicesSnapshot)
+          ? booking.servicesSnapshot.map((service) => service.name).join(' + ')
+          : 'Salon service',
+        price: Number(booking.totalPrice || 0),
+        timeSlot: `${dateLabel} · ${timeLabel}`,
+        durationMins: Number(booking.totalDurationMins || 35),
+        scheduledEndMs: Date.parse(booking.endsAtIso),
+        sourceType,
+        status: booking.status,
+      };
+    });
+  };
+
+  // Load the first history page when Appointment History is opened.
+  useEffect(() => {
+    const requestVersion = ++historyRequestVersionRef.current;
+    let cancelled = false;
+
+    if (currentSectionMode !== 'HISTORY') return;
+
+    setHistoryBookings([]);
+    setHistoryCursor(null);
+    setHistoryHasMore(false);
+    setHistoryError(null);
+    setHistoryLoading(true);
+
+    const loadHistory = async () => {
+      try {
+        const response = await fetch(
+          `/api/salons/${encodeURIComponent(currentSalon.id)}/booking-history`,
+          { credentials: 'include' }
+        );
+
+        if (!response.ok) {
+          throw new Error('Could not load appointment history.');
+        }
+
+        const data = await response.json() as {
+          ok?: boolean;
+          bookings?: HistoryApiBooking[];
+          timezoneIana?: string;
+          hasMore?: boolean;
+          nextCursor?: { startsAtIso: string; id: string } | null;
+        };
+
+        if (!data.ok || !Array.isArray(data.bookings)) {
+          throw new Error('Invalid appointment history response.');
+        }
+
+        if (cancelled || requestVersion !== historyRequestVersionRef.current) return;
+
+        setHistoryBookings(
+          mapHistoryBookings(data.bookings, data.timezoneIana || 'Asia/Karachi')
+        );
+        setHistoryCursor(data.nextCursor || null);
+        setHistoryHasMore(Boolean(data.hasMore));
+      } catch (error) {
+        if (!cancelled && requestVersion === historyRequestVersionRef.current) {
+          setHistoryError(
+            error instanceof Error
+              ? error.message
+              : 'Could not load appointment history.'
+          );
+        }
+      } finally {
+        if (!cancelled && requestVersion === historyRequestVersionRef.current) {
+          setHistoryLoading(false);
+        }
+      }
+    };
+
+    void loadHistory();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentSalon.id, currentSectionMode, historyReloadKey]);
+
+  const loadMoreHistory = async () => {
+    if (historyLoading || !historyHasMore || !historyCursor) return;
+
+    const requestVersion = historyRequestVersionRef.current;
+    setHistoryLoading(true);
+    setHistoryError(null);
+
+    try {
+      const params = new URLSearchParams({
+        cursorStartsAt: historyCursor.startsAtIso,
+        cursorId: historyCursor.id,
+      });
+
+      const response = await fetch(
+        `/api/salons/${encodeURIComponent(currentSalon.id)}/booking-history?${params.toString()}`,
+        { credentials: 'include' }
+      );
+
+      if (!response.ok) {
+        throw new Error('Could not load more appointments.');
+      }
+
+      const data = await response.json() as {
+        ok?: boolean;
+        bookings?: HistoryApiBooking[];
+        timezoneIana?: string;
+        hasMore?: boolean;
+        nextCursor?: { startsAtIso: string; id: string } | null;
+      };
+
+      if (!data.ok || !Array.isArray(data.bookings)) {
+        throw new Error('Invalid appointment history response.');
+      }
+
+      if (requestVersion !== historyRequestVersionRef.current) return;
+
+      const nextBookings = mapHistoryBookings(
+        data.bookings,
+        data.timezoneIana || 'Asia/Karachi'
+      );
+
+      setHistoryBookings((existing) => {
+        const existingIds = new Set(existing.map((booking) => booking.id));
+        return [
+          ...existing,
+          ...nextBookings.filter((booking) => !existingIds.has(booking.id)),
+        ];
+      });
+
+      setHistoryCursor(data.nextCursor || null);
+      setHistoryHasMore(Boolean(data.hasMore));
+    } catch (error) {
+      if (requestVersion === historyRequestVersionRef.current) {
+        setHistoryError(
+          error instanceof Error
+            ? error.message
+            : 'Could not load more appointments.'
+        );
+      }
+    } finally {
+      if (requestVersion === historyRequestVersionRef.current) {
+        setHistoryLoading(false);
+      }
+    }
+  };
   const [stylistMetrics,setStylistMetrics]=useState<Array<{stylistName:string;completedBookings:number;completedRevenue:number;averageRating:number|null;repeatCustomerRate:number|null;topServices:Array<{name:string;count:number;percentage:number}>}>>([]);
   const [performanceNotice,setPerformanceNotice]=useState<string|null>(null);
   const [bookingsNotice, setBookingsNotice] = useState<BookingNoticeCode>(null);
@@ -4303,6 +4535,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
           const status: BookingRecord['status'] = booking.status;
           return {
             id: booking.bookingRef || booking.id,
+            appointmentDate: dateLabel,
             clientName: booking.clientName,
             barberName: booking.stylistName,
             phone: booking.clientPhone,
@@ -4661,6 +4894,7 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
           b.id === reschedBookingTarget.id
             ? {
                 ...b,
+                appointmentDate: ownerReschedDate,
                 timeSlot: formattedSlot,
                 barberName: ownerReschedBarber,
                 chairLabel: barberChairs[ownerReschedBarber] || b.chairLabel,
@@ -6836,6 +7070,179 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
               )}
             </section>
           </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* VIEW 2: APPOINTMENT HISTORY — READ-ONLY PAGINATED RECORDS                 */}
+      {/* ========================================================================= */}
+      {currentSectionMode === 'HISTORY' && (
+        <div className="space-y-4" dir={isOwnerRtl ? 'rtl' : 'ltr'}>
+          <section className="rounded-2xl border border-[#30363D] bg-[#161B22] p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#30363D] pb-3">
+              <div className="flex items-center gap-2">
+                <Calendar className="size-5 text-[#06B6D4]" />
+                <div>
+                  <h2 className="text-sm font-black uppercase tracking-wider text-[#F0F6FC]">
+                    {ownerLang === 'ur'
+                      ? 'اپائنٹمنٹ ہسٹری'
+                      : ownerLang === 'ar'
+                      ? 'سجل المواعيد'
+                      : 'Appointment History'}
+                  </h2>
+                  <p className="text-xs text-[#8B949E] mt-1">
+                    {ownerLang === 'ur'
+                      ? 'گزشتہ بکنگز اور اپائنٹمنٹس'
+                      : ownerLang === 'ar'
+                      ? 'الحجوزات والمواعيد السابقة'
+                      : 'Previous bookings and appointments'}
+                  </p>
+                </div>
+              </div>
+
+              <span className="rounded-lg border border-[#30363D] bg-[#0D1117] px-3 py-1.5 text-xs font-mono text-[#8B949E]">
+                {historyBookings.length} {ownerLang === 'ur' ? 'ریکارڈز' : ownerLang === 'ar' ? 'سجلات' : 'records'}
+              </span>
+            </div>
+
+            {historyError && (
+              <div className="rounded-xl border border-[#9E3A3A] bg-[#2D1616] p-3 space-y-2">
+                <p className="text-sm text-[#F85149]">{historyError}</p>
+                <button
+                  type="button"
+                  onClick={() => setHistoryReloadKey((value) => value + 1)}
+                  className="min-h-[40px] rounded-lg border border-[#9E3A3A] px-3 py-2 text-xs font-bold text-[#F85149]"
+                >
+                  {ownerLang === 'ur' ? 'دوبارہ کوشش کریں' : ownerLang === 'ar' ? 'إعادة المحاولة' : 'Retry'}
+                </button>
+              </div>
+            )}
+
+            {historyLoading && historyBookings.length === 0 && (
+              <div className="py-10 text-center text-sm text-[#8B949E]">
+                {ownerLang === 'ur'
+                  ? 'اپائنٹمنٹ ہسٹری لوڈ ہو رہی ہے…'
+                  : ownerLang === 'ar'
+                  ? 'جارٍ تحميل سجل المواعيد…'
+                  : 'Loading appointment history…'}
+              </div>
+            )}
+
+            {!historyLoading && !historyError && historyBookings.length === 0 && (
+              <div className="rounded-xl border border-dashed border-[#30363D] py-10 text-center">
+                <Calendar className="size-5 text-[#06B6D4]" />
+                <p className="text-sm font-bold text-[#C9D1D9]">
+                  {ownerLang === 'ur'
+                    ? 'ابھی کوئی سابقہ اپائنٹمنٹ موجود نہیں'
+                    : ownerLang === 'ar'
+                    ? 'لا توجد مواعيد سابقة حتى الآن'
+                    : 'No previous appointments found'}
+                </p>
+                <p className="text-xs text-[#8B949E] mt-1">
+                  {ownerLang === 'ur'
+                    ? 'مکمل شدہ اور منسوخ شدہ بکنگز یہاں نظر آئیں گی۔'
+                    : ownerLang === 'ar'
+                    ? 'ستظهر الحجوزات المكتملة والملغاة هنا.'
+                    : 'Past bookings will appear here as records become available.'}
+                </p>
+              </div>
+            )}
+
+            {historyBookings.length > 0 && (
+              <div className="space-y-3">
+                {historyBookings.map((booking) => {
+                  const statusLabel =
+                    booking.status === 'COMPLETED'
+                      ? ownerLang === 'ur' ? 'مکمل' : ownerLang === 'ar' ? 'مكتمل' : 'Completed'
+                      : booking.status === 'CANCELED'
+                      ? ownerLang === 'ur' ? 'منسوخ' : ownerLang === 'ar' ? 'ملغي' : 'Canceled'
+                      : booking.status === 'NO_SHOW'
+                      ? ownerLang === 'ur' ? 'نہیں آئے' : ownerLang === 'ar' ? 'لم يحضر' : 'Not Visited'
+                      : booking.status === 'IN_CHAIR'
+                      ? ownerLang === 'ur' ? 'سروس جاری' : ownerLang === 'ar' ? 'قيد الخدمة' : 'In Chair'
+                      : ownerLang === 'ur' ? 'تصدیق شدہ' : ownerLang === 'ar' ? 'مؤكد' : 'Confirmed';
+
+                  const statusClass =
+                    booking.status === 'COMPLETED'
+                      ? 'border-[#116329] bg-[#0D3822] text-[#3FB950]'
+                      : booking.status === 'CANCELED' || booking.status === 'NO_SHOW'
+                      ? 'border-[#9E3A3A] bg-[#2D1616] text-[#F85149]'
+                      : 'border-[#9E6A03] bg-[#3B2E0B] text-[#D29922]';
+
+                  return (
+                    <article
+                      key={booking.id}
+                      className="rounded-xl border border-[#30363D] bg-[#0D1117] p-3 sm:p-4 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-[#F0F6FC] break-words">
+                            {booking.clientName}
+                          </p>
+                          <p className="text-xs text-[#8B949E] mt-1">
+                            {booking.id}
+                          </p>
+                        </div>
+                        <span className={`rounded-lg border px-2.5 py-1 text-[10px] font-mono font-bold ${statusClass}`}>
+                          {statusLabel}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                        <div>
+                          <p className="text-[#8B949E]">
+                            {ownerLang === 'ur' ? 'تاریخ اور وقت' : ownerLang === 'ar' ? 'التاريخ والوقت' : 'Date & Time'}
+                          </p>
+                          <p className="text-[#C9D1D9] mt-1">{booking.timeSlot}</p>
+                        </div>
+                        <div>
+                          <p className="text-[#8B949E]">
+                            {ownerLang === 'ur' ? 'اسٹائلسٹ' : ownerLang === 'ar' ? 'مقدم الخدمة' : 'Stylist'}
+                          </p>
+                          <p className="text-[#C9D1D9] mt-1">{booking.barberName}</p>
+                        </div>
+                        <div>
+                          <p className="text-[#8B949E]">
+                            {ownerLang === 'ur' ? 'سروس' : ownerLang === 'ar' ? 'الخدمات' : 'Services'}
+                          </p>
+                          <p className="text-[#C9D1D9] mt-1 break-words">{booking.service}</p>
+                        </div>
+                        <div>
+                          <p className="text-[#8B949E]">
+                            {ownerLang === 'ur' ? 'کل رقم' : ownerLang === 'ar' ? 'الإجمالي' : 'Total'}
+                          </p>
+                          <p className="text-[#06B6D4] font-bold mt-1">
+                           {Number(booking.price || 0).toLocaleString()} PKR
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[#8B949E]">
+                            {ownerLang === 'ur' ? 'فون' : ownerLang === 'ar' ? 'الهاتف' : 'Phone'}
+                          </p>
+                          <p className="text-[#C9D1D9] mt-1">{booking.phone || '—'}</p>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+
+            {historyHasMore && (
+              <div className="flex justify-center pt-2">
+                <button
+                  type="button"
+                  disabled={historyLoading}
+                  onClick={() => void loadMoreHistory()}
+                  className="min-h-[46px] rounded-xl border border-[#06B6D4] bg-[#0D2138] px-5 py-2.5 text-xs font-mono font-bold text-[#06B6D4] disabled:opacity-50"
+                >
+                  {historyLoading
+                    ? (ownerLang === 'ur' ? 'لوڈ ہو رہا ہے…' : ownerLang === 'ar' ? 'جارٍ التحميل…' : 'Loading…')
+                    : (ownerLang === 'ur' ? 'مزید اپائنٹمنٹس' : ownerLang === 'ar' ? 'تحميل المزيد' : 'Load More')}
+                </button>
+              </div>
+            )}
+          </section>
         </div>
       )}
 

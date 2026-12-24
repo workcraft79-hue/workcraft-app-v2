@@ -27,6 +27,7 @@ import {
   setPgPoolOverrideForTests,
   type PgActorContext,
 } from '../server/postgresRepo.js';
+import { PgContextError } from '../server/pgContextError.js';
 
 // A dedicated salon id keeps these tests away from every other test's local data.
 const SALON = 'phase0e-qa';
@@ -275,14 +276,14 @@ test('(e) with a database, a missing or non-owner actor is refused and nothing i
   const { pool, writes } = makePool({});
   await withPool(pool, async () => {
     await assert.rejects(addChairLock(SALON, lockInput), (e: unknown) => e instanceof BookingLifecycleError && e.statusCode === 403);
+   await assert.rejects(
+  addChairLock(SALON, lockInput, { role: 'AGENT', userId: 'agent-1', agentId: 'agent-1' }),
+  (e: unknown) => e instanceof PgContextError && e.code === 'PRIVILEGE_ESCALATION'
+);
     await assert.rejects(
-      addChairLock(SALON, lockInput, { role: 'AGENT', userId: 'agent-1' }),
-      (e: unknown) => e instanceof BookingLifecycleError && e.statusCode === 403
-    );
-    await assert.rejects(
-      addStylistLeave(SALON, { stylistName: 'Ali Raza', date: DAY }, createPublicFlowSalonActor(SALON)),
-      (e: unknown) => e instanceof BookingLifecycleError && e.statusCode === 403
-    );
+  addStylistLeave(SALON, { stylistName: 'Ali Raza', date: DAY }, createPublicFlowSalonActor(SALON)),
+  (e: unknown) => e instanceof PgContextError && e.code === 'PRIVILEGE_ESCALATION'
+);
     assert.equal(writes.length, 0);
   });
 });

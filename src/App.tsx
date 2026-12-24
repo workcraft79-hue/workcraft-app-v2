@@ -20,7 +20,8 @@ import {
   Megaphone,
   SlidersHorizontal,
   LogOut,
-  Award,
+   Award,
+  History,
   Zap,
   Moon,
   Volume2,
@@ -209,8 +210,8 @@ export default function App() {
   // Founder Command Center Workspace Navigation
    const [activeTab, setActiveTab] = useState<TabName>('Overview');
    const [salonOwnerSection, setSalonOwnerSection] = useState<
-     'LIVE' | 'PASSES' | 'VOICE' | 'MANAGE'
-   >('LIVE');
+  'LIVE' | 'HISTORY' | 'UPCOMING' | 'PASSES' | 'VOICE' | 'MANAGE'
+>('LIVE');
 
    const [clientLocationHref, setClientLocationHref] = useState<string>(() =>
     typeof window !== 'undefined' ? window.location.href : '/'
@@ -259,6 +260,8 @@ export default function App() {
      allowedLangs: ['en', 'ur'],
      ownerLang: 'ur',
    });
+
+   const hydratedSalonsRef = useRef<Set<string>>(new Set());
 
    const getOwnerHardwareSalonKey = () => {
      const id = authUser?.userRole === 'SALON_OWNER' ? (authUser?.salonId ?? '') : '';
@@ -1188,6 +1191,17 @@ export default function App() {
                     badge: false,
                   },
                   {
+                    id: 'HISTORY' as const,
+                    label:
+                      salonOwnerUiLang === 'ur'
+                        ? 'اپائنٹمنٹ ہسٹری'
+                        : salonOwnerUiLang === 'ar'
+                        ? 'سجل المواعيد'
+                        : 'Appointment History',
+                    Icon: History,
+                    badge: false,
+                  },
+                  {
                     id: 'PASSES' as const,
                     label:
                       salonOwnerUiLang === 'ur'
@@ -1198,7 +1212,7 @@ export default function App() {
                     Icon: Award,
                     badge: false,
                   },
-                  {
+                                      {
                     id: 'VOICE' as const,
                     label:
                       salonOwnerUiLang === 'ur'
@@ -1934,28 +1948,39 @@ export default function App() {
         {activeRole === 'SALON_OWNER' && hasCompletedSalonOnboarding ? (
           <>
             {[
-              {
-                id: 'LIVE' as const,
-                Icon: Scissors,
-                label:
-                  salonOwnerUiLang === 'ur'
-                    ? 'لائیو فلور'
-                    : salonOwnerUiLang === 'ar'
-                    ? 'الصالة'
-                    : 'Live Floor',
-                dot: false,
-              },
-              {
-                id: 'PASSES' as const,
-                Icon: Award,
-                label:
-                  salonOwnerUiLang === 'ur'
-                    ? 'پاسز'
-                    : salonOwnerUiLang === 'ar'
-                    ? 'الباقات'
-                    : 'Passes',
-                dot: false,
-              },
+                              {
+                  id: 'LIVE' as const,
+                  Icon: Scissors,
+                  label:
+                    salonOwnerUiLang === 'ur'
+                      ? 'لائیو فلور'
+                      : salonOwnerUiLang === 'ar'
+                      ? 'الصالة'
+                      : 'Live Floor',
+                  dot: false,
+                },
+                {
+                  id: 'HISTORY' as const,
+                  Icon: History,
+                  label:
+                    salonOwnerUiLang === 'ur'
+                      ? 'اپائنٹمنٹ ہسٹری'
+                      : salonOwnerUiLang === 'ar'
+                      ? 'سجل المواعيد'
+                      : 'Appointment History',
+                  dot: false,
+                },
+                {
+                  id: 'PASSES' as const,
+                  Icon: Award,
+                  label:
+                    salonOwnerUiLang === 'ur'
+                      ? 'پاسز'
+                      : salonOwnerUiLang === 'ar'
+                      ? 'الباقات'
+                      : 'Passes',
+                  dot: false,
+                },
               {
                 id: 'VOICE' as const,
                 Icon: Mic,

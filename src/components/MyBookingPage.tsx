@@ -33,6 +33,7 @@ const STATUS_LABELS: Record<
   IN_CHAIR: { label: 'In Chair', colorClass: 'text-[#06B6D4]' },
   COMPLETED: { label: 'Completed', colorClass: 'text-[#A7F3D0]' },
   CANCELED: { label: 'Canceled', colorClass: 'text-[#F87171]' },
+  NO_SHOW: { label: 'Not Visited', colorClass: 'text-[#F59E0B]' },
 };
 
 export const MyBookingPage: React.FC<MyBookingPageProps> = ({ token, onNavigate }) => {

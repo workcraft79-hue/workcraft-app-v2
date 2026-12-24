@@ -1718,25 +1718,28 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
           dir="ltr"
           className="sticky top-0 z-20 bg-[#161B22] border-b border-[#30363D] px-3.5 py-2.5 flex items-center justify-between gap-2"
         >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <img
-              src={LOGO_URL}
-              alt={config.salonName}
-              className="size-10 sm:size-11 bg-transparent object-contain shrink-0"
-            />
-            <div className="min-w-0">
-              {isDemo && (
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-[#06B6D4]">
-                    {copy.demoBadge}
-                  </span>
-                </div>
-              )}
-              <h1 className="text-sm font-bold text-[#F0F6FC] truncate">
-                {config.salonName} · {copy.flowTitle}
-              </h1>
-            </div>
-          </div>
+          <div className="flex items-center gap-3 min-w-0">
+  <img
+    src={LOGO_URL}
+    alt={config.salonName}
+    className="size-12 sm:size-14 bg-transparent object-contain shrink-0"
+  />
+  <div className="min-w-0 flex flex-col">
+    {isDemo && (
+      <div className="flex items-center gap-1.5 mb-0.5">
+        <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-[#06B6D4]">
+          {copy.demoBadge}
+        </span>
+      </div>
+    )}
+    <h1 className="text-sm sm:text-base font-bold text-[#F0F6FC] truncate">
+      {config.salonName}
+    </h1>
+    <p className="text-xs font-semibold text-[#06B6D4] mt-0.5">
+      {copy.flowTitle}
+    </p>
+  </div>
+</div>
 
           <div className="flex items-center gap-1.5 shrink-0">
             <select

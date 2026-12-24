@@ -1210,8 +1210,12 @@ function buildSevenCutsMockSalon(overrides?: Partial<MockSalon>): MockSalon {
 }
 
 test('Service catalogue authority: PG active services sync, zero active PG services clears seeded catalogue', async () => {
-  // Seed stale local memory service while PG is disconnected
-  setPgPoolOverrideForTests(null);
+  // Seed stale local memory through an isolated PostgreSQL mock.
+  // The later active/empty mocks independently test catalogue authority.
+  const seedMock = createRepairMockPgPool({
+    salons: [buildSevenCutsMockSalon()],
+  });
+  setPgPoolOverrideForTests(seedMock.pool);
   await updateRetentionSettings(
     '1',
     {
@@ -1314,8 +1318,11 @@ test('Service catalogue authority: booking rejects stale/inactive/deleted PG ser
   const sharedPgId = '00000000-0000-4000-a000-000000000101';
   const inactivePgId = '00000000-0000-4000-a000-000000000102';
 
-  // Populate local memory with BOTH a stale service ('s1') AND an outdated copy of sharedPgId
-  setPgPoolOverrideForTests(null);
+  // Seed stale local memory through an isolated PostgreSQL mock.
+  const seedMock = createRepairMockPgPool({
+    salons: [buildSevenCutsMockSalon()],
+  });
+  setPgPoolOverrideForTests(seedMock.pool);
   await updateRetentionSettings(
     '1',
     {
@@ -1515,54 +1522,30 @@ test('Service catalogue authority: booking rejects stale/inactive/deleted PG ser
     setPgPoolOverrideForTests(null);
   }
 
-  // 8. Non-PostgreSQL mode preserves existing local/in-memory config & booking behavior
-  await updateRetentionSettings(
-    '1',
-    {
-      enabledServices: [
+   // 8. Settings writes fail closed when PostgreSQL is not configured.
+  await assert.rejects(
+    () =>
+      updateRetentionSettings(
+        '1',
         {
-          id: 'local-cut-1',
-          name: 'Local Express Cut',
-          price: 700,
-          durationMins: 35,
-          bufferAfterMins: 5,
-          active: true,
+          enabledServices: [
+            {
+              id: 'local-cut-1',
+              name: 'Local Express Cut',
+              price: 700,
+              durationMins: 35,
+              bufferAfterMins: 5,
+              active: true,
+            },
+          ],
         },
-      ],
-    },
-    { role: 'SALON_OWNER', salonId: '1', userId: 'owner-1' }
+        { role: 'SALON_OWNER', salonId: '1', userId: 'owner-1' }
+      ),
+    /PostgreSQL is not configured/
   );
-  const localCfg = await getCustomerExperienceConfigAsync('1');
-  assert.equal(localCfg.services.some((s) => s.id === 'local-cut-1'), true);
-  const localAvail = await getAvailableSlotsAndBarbers({
-    salonId: '1',
-    date: BOOKING_DAY_WED,
-    durationMins: 35,
-    serviceIds: ['local-cut-1'],
-    actor: createPublicFlowSalonActor('1'),
   });
-  const openLocalSlot = localAvail.slots.find((s) => s.barbers.some((b) => b.available));
-  assert.ok(openLocalSlot);
-  const openLocalBarber = openLocalSlot.barbers.find((b) => b.available)!;
-  const localBookRes = await createCustomerFlowBooking('1', {
-    serviceIds: ['local-cut-1'],
-    appointmentDate: BOOKING_DAY_WED,
-    timeSlot: openLocalSlot.timeSlot,
-    barberName: openLocalBarber.name,
-    countryCode: '+971',
-    clientPhone: '050 777 8899',
-    clientName: 'Local Mode Guest',
-  });
-  assert.equal(localBookRes.statusCode, 201);
-  assert.equal(localBookRes.payload.ok, true);
-  if (localBookRes.payload.ok) {
-    assert.ok(localBookRes.payload.appointment);
-    assert.equal(localBookRes.payload.appointment.price, 700);
-    assert.equal(localBookRes.payload.appointment.durationMins, 40);
-  }
-});
 
-test('Repair 1: PG-authoritative salon identity, fail-closed snapshots (503), empty stylists/services, durable profile upsert, and safe DB diagnostics', async () => {
+  test('Repair 1: PG-authoritative salon identity, fail-closed snapshots (503), empty stylists/services, durable profile upsert, and safe DB diagnostics', async () => {
   // Safe DB target diagnostics never expose credentials or query params
   const diag = parseSafePgTargetDiagnostics(
     'postgresql://workcraft_user:TopSecretPass123!@ep-staging-branch-42.us-east-2.aws.neon.tech:5432/workcraft_staging?sslmode=require&options=project%3D123'
@@ -1574,14 +1557,14 @@ test('Repair 1: PG-authoritative salon identity, fail-closed snapshots (503), em
   const badDiag = parseSafePgTargetDiagnostics('not-a-valid-url');
   assert.deepEqual(badDiag, { host: 'unparseable', database: 'unknown' });
 
-  // 1. Local seeded salon code ('wc_7k9m2p4x8q2a') MUST NOT validate when salon is absent from connected Postgres
+  // Local seeded salon code MUST NOT validate when salon is absent from connected Postgres
   const emptySalonDb = createRepairMockPgPool({ salons: [] });
   setPgPoolOverrideForTests(emptySalonDb.pool);
   const srvMissing = await startTestServer();
   try {
     const resolvedMissing = await resolveSalonIdByPublicCodeAsync('wc_7k9m2p4x8q2a');
     assert.equal(resolvedMissing, null);
-
+    
     const cx404 = await fetch(
       `${srvMissing.baseUrl}/api/public/salons/wc_7k9m2p4x8q2a/customer-experience`
     );
