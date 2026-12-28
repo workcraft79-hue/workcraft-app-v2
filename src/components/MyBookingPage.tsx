@@ -117,6 +117,9 @@ export const MyBookingPage: React.FC<MyBookingPageProps> = ({ token, onNavigate 
     if (!isRescheduling || !booking || !reschedDate) return;
     let cancelled = false;
     setLoadingSlots(true);
+    setAvailability(null);
+    setSelectedTimeSlot('');
+    setSelectedBarber('');
     // The server ignores this customer's own booking, so their current stylist shows as free to them.
     fetch(
       `/api/public/bookings/${encodeURIComponent(token)}/availability?date=${encodeURIComponent(reschedDate)}`
@@ -554,7 +557,7 @@ export const MyBookingPage: React.FC<MyBookingPageProps> = ({ token, onNavigate 
 
                 <button
                   type="submit"
-                  disabled={submittingReschedule || !selectedTimeSlot || !selectedBarber}
+                  disabled={loadingSlots || submittingReschedule || !selectedTimeSlot || !selectedBarber}
                   className="w-full min-h-[48px] rounded-xl bg-[#06B6D4] hover:bg-[#22D3EE] disabled:opacity-50 text-[#0D1117] text-xs font-mono font-bold uppercase"
                 >
                   {submittingReschedule ? 'Updating Slot...' : 'Confirm New Time'}

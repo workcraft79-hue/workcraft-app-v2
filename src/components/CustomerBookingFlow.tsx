@@ -1754,16 +1754,29 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                 </option>
               ))}
             </select>
-            {onClose && (
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Close booking flow"
-                className="min-h-[34px] min-w-[34px] rounded-lg border border-[#30363D] bg-[#0D1117] grid place-items-center text-[#8B949E] hover:text-[#F0F6FC]"
-              >
-                <X className="size-4" />
-              </button>
-            )}
+            <button
+  type="button"
+  onClick={() => {
+    if (onClose) {
+      onClose();
+      return;
+    }
+
+    idempotencyKeyRef.current = makeIdempotencyKey();
+    setConfirmedResult(null);
+    setIsCanceledInFlow(false);
+    setReschedOpen(false);
+    setConfirmCancelOpen(false);
+    setConfirmationActionBanner(null);
+    setServicesCollapsed(false);
+    setDateCollapsed(false);
+    setTimeCollapsed(false);
+    setAvailabilityReloadTick((t) => t + 1);
+  }}
+  className="flex-1 min-h-[48px] rounded-xl bg-[#06B6D4] hover:bg-[#0891B2] text-[#0D1117] text-xs font-bold uppercase tracking-wide transition"
+>
+  {copy.doneBtn}
+</button>
           </div>
         </header>
 

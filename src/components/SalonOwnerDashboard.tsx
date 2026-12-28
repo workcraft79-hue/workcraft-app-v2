@@ -4044,10 +4044,73 @@ type OwnerSectionMode =
       });
       setServices(mapped);
     }
-    if (Array.isArray(onboardedData.barbers)) {
-      setBarbersList(onboardedData.barbers);
-    }
+    // PostgreSQL is authoritative for the salon's active stylist roster.
+// Do not replace an existing roster with an empty onboarding payload.
+if (
+  Array.isArray(onboardedData.barbers) &&
+  onboardedData.barbers.length > 0
+) {
+  setBarbersList(onboardedData.barbers);
+}
   }, [onboardedData]);
+  // Always reload the active stylist roster from PostgreSQL
+// whenever the owner switches to another salon.
+useEffect(() => {
+  let cancelled = false;
+
+  const loadAuthoritativeStylistRoster = async () => {
+    try {
+      const response = await fetch(
+        `/api/salons/${encodeURIComponent(currentSalon.id)}/barbers`,
+        {
+          method: 'GET',
+          credentials: 'include',
+          headers: {
+            Accept: 'application/json',
+          },
+        }
+      );
+
+      if (!response.ok) {
+        throw new Error(
+          `Failed to load stylist roster (${response.status}).`
+        );
+      }
+
+      const payload = await response.json();
+
+      if (cancelled) return;
+
+      if (!Array.isArray(payload?.barbers)) {
+        throw new Error('Invalid stylist roster response from server.');
+      }
+
+      const serverBarbers = payload.barbers.filter(
+        (name: unknown): name is string =>
+          typeof name === 'string' && name.trim().length > 0
+      );
+
+      // Never replace a working roster with an empty response.
+      // The existing onboarding roster remains a safe fallback.
+      if (serverBarbers.length > 0) {
+        setBarbersList(serverBarbers);
+      }
+    } catch (error) {
+      if (!cancelled) {
+        console.error(
+          'Could not load authoritative stylist roster:',
+          error
+        );
+      }
+    }
+  };
+
+  void loadAuthoritativeStylistRoster();
+
+  return () => {
+    cancelled = true;
+  };
+}, [currentSalon.id]);
 
   // Save the complete staff roster first; only update the UI after the API confirms
   // that PostgreSQL and the in-memory mirror have both accepted the change.
@@ -8630,7 +8693,7 @@ const sortedBookings = bookings
   </button>
 </label>
 
-                  {!leaveFullDay ? (
+                                    {!leaveFullDay && (
                     <div className="grid grid-cols-2 gap-1.5">
                       <input
                         type="text"
@@ -8638,6 +8701,12 @@ const sortedBookings = bookings
                         value={leaveStartTime}
                         onChange={(e) => setLeaveStartTime(e.target.value)}
                         placeholder="12:00 PM"
+                        aria-label={localizedOwnerText(
+                          ownerLang,
+                          'Leave start time',
+                          'چھٹی شروع ہونے کا وقت',
+                          'وقت بداية الإجازة'
+                        )}
                         className="min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-2 text-xs font-mono text-[#F0F6FC]"
                       />
                       <input
@@ -8646,19 +8715,30 @@ const sortedBookings = bookings
                         value={leaveEndTime}
                         onChange={(e) => setLeaveEndTime(e.target.value)}
                         placeholder="04:00 PM"
+                        aria-label={localizedOwnerText(
+                          ownerLang,
+                          'Leave end time',
+                          'چھٹی ختم ہونے کا وقت',
+                          'وقت نهاية الإجازة'
+                        )}
                         className="min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-2 text-xs font-mono text-[#F0F6FC]"
                       />
                     </div>
-                  ) : (
-                    <input
-                      type="text"
-                      value={leaveReason}
-                      onChange={(e) => setLeaveReason(e.target.value)}
-                      placeholder={localizedOwnerText(ownerLang, 'Reason (optional)', 'وجہ (اختیاری)', 'السبب (اختياري)')}
-                      className="min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-3 text-xs text-[#F0F6FC]"
-                    />
                   )}
 
+                  <input
+                    type="text"
+                    value={leaveReason}
+                    onChange={(e) => setLeaveReason(e.target.value)}
+                    placeholder={localizedOwnerText(
+                      ownerLang,
+                      'Reason (optional)',
+                      'وجہ (اختیاری)',
+                      'السبب (اختياري)'
+                    )}
+                    maxLength={120}
+                    className="w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-3 text-xs text-[#F0F6FC]"
+                  />
                   <button
                     type="submit"
                     disabled={savingLeave}
@@ -8682,11 +8762,22 @@ const sortedBookings = bookings
                             {lv.stylistName} · <span className="font-mono text-[#D29922]">{(lv.startDate || lv.date) === (lv.endDate || lv.date) ? (lv.startDate || lv.date) : (lv.startDate || lv.date) + ' – ' + (lv.endDate || lv.date)}</span>
                           </p>
                           <p className="text-[11px] font-mono text-[#8B949E]">
-                            {lv.fullDay
-  ? localizedOwnerText(ownerLang, 'Full Day Off', 'پورے دن کی چھٹی', 'إجازة ليوم كامل')
-  : `${lv.startTime} – ${lv.endTime}`}
-                            {lv.reason ? ` · ${lv.reason}` : ''}
-                          </p>
+  <span>
+    {lv.fullDay
+      ? localizedOwnerText(
+          ownerLang,
+          'Full Day Off',
+          'پورے دن کی چھٹی',
+          'إجازة ليوم كامل'
+        )
+      : (
+          <span dir="ltr" className="inline-block">
+            {lv.startTime} – {lv.endTime}
+          </span>
+        )}
+  </span>
+  {lv.reason ? ` · ${lv.reason}` : ''}
+</p>
                         </div>
                         <button
                           type="button"
