@@ -23,6 +23,8 @@ import type {
 interface MyBookingPageProps {
   token: string;
   onNavigate?: (path: string) => void;
+  returnToConfirmationPath?: string;
+  onBookNewVisit?: () => void;
 }
 
 const STATUS_LABELS: Record<
@@ -36,7 +38,12 @@ const STATUS_LABELS: Record<
   NO_SHOW: { label: 'Not Visited', colorClass: 'text-[#F59E0B]' },
 };
 
-export const MyBookingPage: React.FC<MyBookingPageProps> = ({ token, onNavigate }) => {
+export const MyBookingPage: React.FC<MyBookingPageProps> = ({
+  token,
+  onNavigate,
+  returnToConfirmationPath,
+  onBookNewVisit,
+}) => {
   const [booking, setBooking] = useState<BookingManagementPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -291,9 +298,19 @@ export const MyBookingPage: React.FC<MyBookingPageProps> = ({ token, onNavigate 
               </h1>
             </div>
           </div>
+                    {returnToConfirmationPath && (
+            <button
+              type="button"
+              onClick={() => onNavigate?.(returnToConfirmationPath)}
+              className="min-h-[40px] rounded-xl border border-[#3FB950] bg-[#0D3822] hover:bg-[#14532D] px-3.5 text-xs font-mono font-bold text-[#A7F3D0] whitespace-nowrap shrink-0"
+            >
+              Return to Confirmation
+            </button>
+          )}
           <a
             href={`/s/${encodeURIComponent(booking.salonPublicCode)}`}
-            onClick={(e) => {
+                        onClick={(e) => {
+              onBookNewVisit?.();
               if (onNavigate) {
                 e.preventDefault();
                 onNavigate(`/s/${encodeURIComponent(booking.salonPublicCode)}`);

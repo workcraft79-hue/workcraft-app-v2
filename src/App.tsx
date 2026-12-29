@@ -64,7 +64,10 @@ import { OwnerJoinPage } from './components/OwnerJoinPage';
 import { FounderOwnerInvitePanel } from './components/FounderOwnerInvitePanel';
 import { PublicSalonDealPage } from './components/PublicSalonDealPage';
 import { MyBookingPage } from './components/MyBookingPage';
-import type { AdAttributionChannel } from './types/concierge';
+import type {
+  AdAttributionChannel,
+  CustomerFlowBookingResponse,
+} from './types/concierge';
 
 const SOCIAL_CAMPAIGN_SOURCE_MAP: Record<string, string> = {
   fb: 'Facebook Ads Campaign',
@@ -216,9 +219,14 @@ const [salonOwnerSection, setSalonOwnerSection] = useState<
 >('LIVE');
 
 
-   const [clientLocationHref, setClientLocationHref] = useState<string>(() =>
+     const [clientLocationHref, setClientLocationHref] = useState<string>(() =>
     typeof window !== 'undefined' ? window.location.href : '/'
   );
+
+  const [savedBookingConfirmation, setSavedBookingConfirmation] = useState<{
+    salonCode: string;
+    result: CustomerFlowBookingResponse;
+  } | null>(null);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -918,15 +926,33 @@ const [salonOwnerSection, setSalonOwnerSection] = useState<
           ['Revenue', WalletCards, 'Revenue'],
         ];
 
-  const publicIntent = getInitialRouteIntent(clientLocationHref);
+    const publicIntent = getInitialRouteIntent(clientLocationHref);
+
+  const savedConfirmation = savedBookingConfirmation;
+  const savedConfirmationToken =
+    savedConfirmation?.result.bookingManagementPath
+      ?.split('/b/')[1]
+      ?.split(/[?#]/)[0];
+
+  const confirmationMatches =
+    Boolean(savedConfirmation) &&
+    savedConfirmationToken === publicIntent.publicBookingToken;
+
   if (publicIntent.ownerJoinToken) {
     return <OwnerJoinPage token={publicIntent.ownerJoinToken} />;
   }
+
   if (publicIntent.publicBookingToken) {
     return (
       <MyBookingPage
         token={publicIntent.publicBookingToken}
         onNavigate={navigatePublicRoute}
+        returnToConfirmationPath={
+          confirmationMatches && savedConfirmation
+            ? `/s/${encodeURIComponent(savedConfirmation.salonCode)}`
+            : undefined
+        }
+        onBookNewVisit={() => setSavedBookingConfirmation(null)}
       />
     );
   }
@@ -941,7 +967,7 @@ const [salonOwnerSection, setSalonOwnerSection] = useState<
       />
     );
   }
-  if (publicIntent.publicFlowRoute) {
+   if (publicIntent.publicFlowRoute) {
     return (
       <CustomerBookingFlow
         salonId={publicIntent.publicFlowRoute.salonCode}
@@ -949,6 +975,19 @@ const [salonOwnerSection, setSalonOwnerSection] = useState<
         cToken={publicIntent.publicFlowRoute.cToken}
         adSource={publicIntent.adSource}
         initialDealId={publicIntent.publicFlowRoute.dealId}
+        initialConfirmedResult={
+          savedBookingConfirmation?.salonCode ===
+          publicIntent.publicFlowRoute.salonCode
+            ? savedBookingConfirmation.result
+            : null
+        }
+        onBookingConfirmed={(result) => {
+          setSavedBookingConfirmation({
+            salonCode: publicIntent.publicFlowRoute!.salonCode,
+            result,
+          });
+        }}
+        onConfirmationCleared={() => setSavedBookingConfirmation(null)}
         standalone={true}
         onNavigate={navigatePublicRoute}
       />

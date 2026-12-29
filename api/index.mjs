@@ -1020,11 +1020,11 @@ async function listActiveSalonStylistRecordsInPostgres(salonId, actor) {
   }
   return withPgTransaction(actor, async (client) => {
     const result = await client.query(
-      `SELECT id::text AS id, name
-         FROM stylists
-        WHERE salon_id = $1
-          AND active = TRUE
-        ORDER BY created_at ASC`,
+      `SELECT id::text AS id, name, chair_label AS "chairLabel"
+     FROM stylists
+    WHERE salon_id = $1
+      AND active = TRUE
+    ORDER BY created_at ASC`,
       [salonId]
     );
     return result.rows;

@@ -46,6 +46,7 @@ interface CustomerBookingFlowProps {
   cToken?: string;
   adSource?: AdAttributionChannel;
   initialDealId?: string | null;
+  initialConfirmedResult?: CustomerFlowBookingResponse | null;
   initialLang?: ClientPreferredLang;
   initialClientPhone?: string;
   isDemo?: boolean;
@@ -56,6 +57,7 @@ interface CustomerBookingFlowProps {
   standalone?: boolean;
   onNavigate?: (path: string) => void;
   onBookingConfirmed?: (res: CustomerFlowBookingResponse) => void;
+    onConfirmationCleared?: () => void;
   onClose?: () => void;
 }
 
@@ -882,10 +884,12 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
   demoSavedCustomerName,
   demoBusyBarber,
   demoBusyTimeSlot,
-  standalone = false,
+   standalone = false,
   onNavigate,
   onBookingConfirmed,
+  onConfirmationCleared,
   onClose,
+  initialConfirmedResult = null,
 }) => {
   const effectiveSalonCode = salonCode || salonId;
 
@@ -913,7 +917,8 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [quotaContactPhone, setQuotaContactPhone] = useState<string | null>(null);
-  const [confirmedResult, setConfirmedResult] = useState<CustomerFlowBookingResponse | null>(null);
+  const [confirmedResult, setConfirmedResult] =
+  useState<CustomerFlowBookingResponse | null>(initialConfirmedResult);
   const [availabilityReloadTick, setAvailabilityReloadTick] = useState(0);
   const [configReloadTick, setConfigReloadTick] = useState(0);
   const [copiedLocation, setCopiedLocation] = useState(false);
@@ -1746,23 +1751,31 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
               aria-label="Language"
               value={activeLang}
               onChange={(e) => setActiveLang(e.target.value as ClientPreferredLang)}
-              className="min-h-[34px] rounded-lg border border-[#30363D] bg-[#0D1117] px-2 text-xs text-[#F0F6FC] focus:outline-none focus:border-[#06B6D4]"
+              className="min-h-[28px] rounded-lg border border-[#30363D] bg-[#0D1117] px-1.5 text-[11px] text-[#F0F6FC] focus:outline-none focus:border-[#06B6D4]"
             >
               {config.availableLanguages.map((l) => (
                 <option key={l.lang} value={l.lang}>
-                  {l.nativeLabel}
-                </option>
+  {l.lang === 'en'
+    ? 'English'
+    : l.lang === 'roman_ur'
+      ? 'Roman'
+      : l.lang === 'ur'
+        ? 'اردو'
+        : l.nativeLabel}
+</option>
               ))}
             </select>
-            <button
-  type="button"
-  onClick={() => {
+                        {!confirmedResult?.appointment && (
+              <button
+                type="button"
+                onClick={() => {
     if (onClose) {
       onClose();
       return;
     }
 
-    idempotencyKeyRef.current = makeIdempotencyKey();
+     idempotencyKeyRef.current = makeIdempotencyKey();
+    onConfirmationCleared?.();
     setConfirmedResult(null);
     setIsCanceledInFlow(false);
     setReschedOpen(false);
@@ -1774,9 +1787,10 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
     setAvailabilityReloadTick((t) => t + 1);
   }}
   className="flex-1 min-h-[48px] rounded-xl bg-[#06B6D4] hover:bg-[#0891B2] text-[#0D1117] text-xs font-bold uppercase tracking-wide transition"
->
-  {copy.doneBtn}
-</button>
+                >
+                  {copy.doneBtn}
+                </button>
+            )}
           </div>
         </header>
 
@@ -2171,7 +2185,8 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    idempotencyKeyRef.current = makeIdempotencyKey();
+                                        idempotencyKeyRef.current = makeIdempotencyKey();
+                    onConfirmationCleared?.();
                     setConfirmedResult(null);
                     setIsCanceledInFlow(false);
                     setReschedOpen(false);
@@ -2819,9 +2834,25 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                       {allBarbersAtSlot.map((barber) => {
                         const active = barber.name === selectedBarber;
                         const onLeave = !barber.available && /leave/i.test(barber.reason || '');
-                        const status = barber.available ? copy.availableLabel : onLeave
-                          ? (copy.onLeaveLabel || (activeLang === 'ur' ? 'چھٹی پر' : activeLang === 'ar' ? 'في إجازة' : 'On leave'))
-                          : (copy.unavailableLabel || (activeLang === 'ur' ? 'دستیاب نہیں' : activeLang === 'ar' ? 'غير متاح' : 'Unavailable'));
+                        const status = barber.available
+  ? copy.availableLabel
+  : onLeave
+    ? (copy.onLeaveLabel ||
+      (activeLang === 'roman_ur'
+        ? 'Chhutti par'
+        : activeLang === 'ur'
+          ? 'چھٹی پر'
+          : activeLang === 'ar'
+            ? 'في إجازة'
+            : 'On leave'))
+    : (copy.unavailableLabel ||
+      (activeLang === 'roman_ur'
+        ? 'Dastiyab nahin'
+        : activeLang === 'ur'
+          ? 'دستیاب نہیں'
+          : activeLang === 'ar'
+            ? 'غير متاح'
+            : 'Unavailable'));
                         return (
                           <button
                             key={barber.name}

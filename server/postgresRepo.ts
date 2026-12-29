@@ -1096,6 +1096,7 @@ export async function listActiveSalonStylistsInPostgres(
 export interface PgSalonStylistRecord {
   id: string;
   name: string;
+  chairLabel: string;
 }
 
 export async function listActiveSalonStylistRecordsInPostgres(
@@ -1115,13 +1116,13 @@ export async function listActiveSalonStylistRecordsInPostgres(
 
   return withPgTransaction(actor, async (client) => {
     const result = await client.query<PgSalonStylistRecord>(
-      `SELECT id::text AS id, name
-         FROM stylists
-        WHERE salon_id = $1
-          AND active = TRUE
-        ORDER BY created_at ASC`,
-      [salonId]
-    );
+  `SELECT id::text AS id, name, chair_label AS "chairLabel"
+     FROM stylists
+    WHERE salon_id = $1
+      AND active = TRUE
+    ORDER BY created_at ASC`,
+  [salonId]
+);
 
     return result.rows;
   });

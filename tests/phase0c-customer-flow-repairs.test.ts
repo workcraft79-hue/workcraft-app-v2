@@ -979,7 +979,15 @@ test('Query 1 & 5: client-profile enforces E.164 country code, deduplicates in P
 
 test('Returning customer lookup fails closed when PostgreSQL is unavailable', async () => {
   const mock = createRepairMockPgPool({
-    salons: [buildSevenCutsMockSalon()],
+    salons: [
+  buildSevenCutsMockSalon({
+    operating_hours: {
+      monThuOpen: '11:00 AM',
+      monThuClose: '05:00 PM',
+      monThuClosed: false,
+    },
+  }),
+],
     stylists: [
       {
         id: '00000000-0000-4000-9000-000000000001',
@@ -1191,7 +1199,15 @@ test('Incomplete PostgreSQL operating hours fail closed while owner service edit
 
 test('Public availability requires an active selected service', async () => {
   const mock = createRepairMockPgPool({
-    salons: [buildSevenCutsMockSalon()],
+    salons: [
+      buildSevenCutsMockSalon({
+        operating_hours: {
+          monThuOpen: '11:00 AM',
+          monThuClose: '05:00 PM',
+          monThuClosed: false,
+        },
+      }),
+    ],
     stylists: [
       {
         id: '00000000-0000-4000-9000-000000000001',
@@ -1242,6 +1258,15 @@ test('Public availability requires an active selected service', async () => {
       }>;
     };
     assert.equal(availability.totalDurationMins, 30);
+        assert.ok(
+      availability.slots.some((slot) => slot.timeSlot === '04:30 PM'),
+      'A 30-minute appointment may start at 4:30 PM and finish exactly at 5:00 PM'
+    );
+    assert.equal(
+      availability.slots.some((slot) => slot.timeSlot === '05:00 PM'),
+      false,
+      'A 30-minute appointment must not start at the configured 5:00 PM closing time'
+    );
 
     const openSlot = availability.slots.find((slot) =>
       slot.barbers.some((barber) => barber.available)
@@ -1429,7 +1454,15 @@ test('Service catalogue authority: PG active services sync, zero active PG servi
   // Seed stale local memory through an isolated PostgreSQL mock.
   // The later active/empty mocks independently test catalogue authority.
   const seedMock = createRepairMockPgPool({
-    salons: [buildSevenCutsMockSalon()],
+    salons: [
+  buildSevenCutsMockSalon({
+    operating_hours: {
+      monThuOpen: '11:00 AM',
+      monThuClose: '05:00 PM',
+      monThuClosed: false,
+    },
+  }),
+],
   });
   setPgPoolOverrideForTests(seedMock.pool);
   await updateRetentionSettings(
@@ -1451,7 +1484,15 @@ test('Service catalogue authority: PG active services sync, zero active PG servi
 
   // 1. PG has active services -> customer-experience & async config return exact PG services
   const activeMock = createRepairMockPgPool({
-    salons: [buildSevenCutsMockSalon()],
+    salons: [
+  buildSevenCutsMockSalon({
+    operating_hours: {
+      monThuOpen: '11:00 AM',
+      monThuClose: '05:00 PM',
+      monThuClosed: false,
+    },
+  }),
+],
     stylists: [
       {
         id: '00000000-0000-4000-9000-000000000001',
@@ -1497,7 +1538,15 @@ test('Service catalogue authority: PG active services sync, zero active PG servi
 
   // 2. PG has zero active services (only inactive row) -> public catalogue returns []
   const emptyActiveMock = createRepairMockPgPool({
-    salons: [buildSevenCutsMockSalon()],
+    salons: [
+  buildSevenCutsMockSalon({
+    operating_hours: {
+      monThuOpen: '11:00 AM',
+      monThuClose: '05:00 PM',
+      monThuClosed: false,
+    },
+  }),
+],
     stylists: [
       {
         id: '00000000-0000-4000-9000-000000000001',

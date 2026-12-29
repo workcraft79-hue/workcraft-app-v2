@@ -1845,6 +1845,20 @@ onSectionModeChange?: (
   onVoiceThreadsUpdated?: (threads: VoiceThreadItem[]) => void;
 }
 
+function getDateInTimeZone(timeZone: string): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+
+  const part = (type: string) =>
+    parts.find((item) => item.type === type)?.value || '';
+
+  return `${part('year')}-${part('month')}-${part('day')}`;
+}
+
 export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
   selectedSalonName,
   lockedSalonId,
@@ -2054,13 +2068,40 @@ type OwnerSectionMode =
   });
   const [conciergeState, setConciergeState] = useState<SalonConciergeStateResponse | null>(null);
   const [leaveStylistName, setLeaveStylistName] = useState('');
-  const [leaveDate, setLeaveDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [leaveEndDate,setLeaveEndDate]=useState(()=>new Date().toISOString().slice(0,10));
+  const initialLeaveDate = getDateInTimeZone(
+  Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+);
+const [leaveDate, setLeaveDate] = useState(initialLeaveDate);
+const [leaveEndDate, setLeaveEndDate] = useState(initialLeaveDate);
+const [leaveDatesTouched, setLeaveDatesTouched] = useState(false);
   const [leaveFullDay, setLeaveFullDay] = useState(true);
   const [leaveStartTime, setLeaveStartTime] = useState('12:00 PM');
   const [leaveEndTime, setLeaveEndTime] = useState('04:00 PM');
   const [leaveReason, setLeaveReason] = useState('');
   const [savingLeave, setSavingLeave] = useState(false);
+  const updateLeaveTimePart = (
+  currentTime: string,
+  setTime: (value: string) => void,
+  part: 'hour' | 'minute' | 'period',
+  value: string
+) => {
+  const [clock = '12:00', period = 'PM'] = currentTime.trim().split(/\s+/);
+  const [hour = '12', minute = '00'] = clock.split(':');
+
+  const nextHour = part === 'hour' ? value : hour;
+  const nextMinute = part === 'minute' ? value : minute;
+  const nextPeriod = part === 'period' ? value : period;
+
+  setTime(`${nextHour}:${nextMinute} ${nextPeriod}`);
+};
+
+const [startClock = '12:00', startPeriod = 'PM'] =
+  leaveStartTime.trim().split(/\s+/);
+const [startHour = '12', startMinute = '00'] = startClock.split(':');
+
+const [endClock = '04:00', endPeriod = 'PM'] =
+  leaveEndTime.trim().split(/\s+/);
+const [endHour = '04', endMinute = '00'] = endClock.split(':');
   const seenLogIdsRef = useRef<Set<string>>(new Set());
   const seenApptIdsRef = useRef<Set<string>>(new Set());
   const seenBookingAuditIdsRef = useRef<Set<string>>(new Set());
@@ -3588,6 +3629,15 @@ type OwnerSectionMode =
   // Authoritative salon bookings are loaded from PostgreSQL; no fabricated sample appointments.
   const [bookings, setBookings] = useState<BookingRecord[]>([]);
   const [salonTimezoneIana, setSalonTimezoneIana] = useState('Asia/Karachi');
+  useEffect(() => {
+    if (leaveDatesTouched) return;
+
+    const salonToday = getDateInTimeZone(salonTimezoneIana);
+    setLeaveDate(salonToday);
+    setLeaveEndDate(salonToday);
+  }, [salonTimezoneIana, leaveDatesTouched]);
+
+
     // Appointment History is loaded separately from the live booking feed.
   const [historyBookings, setHistoryBookings] = useState<BookingRecord[]>([]);
   const [historyCursor, setHistoryCursor] = useState<{
@@ -4091,10 +4141,59 @@ useEffect(() => {
       );
 
       // Never replace a working roster with an empty response.
-      // The existing onboarding roster remains a safe fallback.
-      if (serverBarbers.length > 0) {
-        setBarbersList(serverBarbers);
-      }
+// The existing onboarding roster remains a safe fallback.
+if (serverBarbers.length > 0) {
+  setBarbersList(serverBarbers);
+}
+
+// Restore chair assignments from PostgreSQL.
+// Local storage is only a fallback for missing server labels.
+let savedChairs: Record<string, string> = {};
+
+try {
+  const saved = localStorage.getItem(
+    `wcl_salon_barber_chairs:${currentSalon.id}`
+  );
+
+  if (saved) {
+    const parsed = JSON.parse(saved);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      savedChairs = parsed as Record<string, string>;
+    }
+  }
+} catch {
+  savedChairs = {};
+}
+
+const restoredChairs: Record<string, string> = {};
+
+if (Array.isArray(payload?.stylists)) {
+  for (const stylist of payload.stylists) {
+    if (
+      !stylist ||
+      typeof stylist.name !== 'string' ||
+      !stylist.name.trim()
+    ) {
+      continue;
+    }
+
+    const name = stylist.name.trim();
+    const serverChair =
+      typeof stylist.chairLabel === 'string'
+        ? stylist.chairLabel.trim()
+        : '';
+    const fallbackChair =
+      typeof savedChairs[name] === 'string'
+        ? savedChairs[name].trim()
+        : '';
+
+    if (serverChair || fallbackChair) {
+      restoredChairs[name] = serverChair || fallbackChair;
+    }
+  }
+}
+
+setBarberChairs(restoredChairs);
     } catch (error) {
       if (!cancelled) {
         console.error(
@@ -4455,24 +4554,23 @@ useEffect(() => {
         : 'REPLY_CONFIRMED';
 
     const summaryLabel =
-      eventType === 'APPOINTMENT_CANCELED'
-        ? `Canceled ${timeSlot} · Barber: ${barberName} · ${clientName}`
-        : eventType === 'APPOINTMENT_CONFIRMED' ||
-          eventType === 'RESCHEDULE_CONFIRMED' ||
-          eventType === 'URGENT_BRIDAL_GROOM'
-        ? `${
-            eventType === 'URGENT_BRIDAL_GROOM'
-              ? 'URGENT Bridal/Groom'
-              : eventType === 'RESCHEDULE_CONFIRMED'
-              ? 'Rescheduled'
-              : 'Confirmed'
-          } ${timeSlot} · Barber: ${barberName} · ${servicesText}`
-        : eventType === 'PRICE_MENU_SENT'
-        ? `WhatsApp Auto-Sent Rate Menu to ${clientName}`
-        : eventType === 'BARBER_BUSY_REROUTED'
-        ? `Bot Auto-Rerouted ${timeSlot} · Requested ${barberName} (Busy)`
-        : `Reminder Reply (${timeSlot}) · ${clientName}: "${rawBody}"`;
-
+  eventType === 'APPOINTMENT_CANCELED'
+    ? `Canceled ${spokenWhen} · Barber: ${barberName} · ${clientName}`
+    : eventType === 'APPOINTMENT_CONFIRMED' ||
+      eventType === 'RESCHEDULE_CONFIRMED' ||
+      eventType === 'URGENT_BRIDAL_GROOM'
+    ? `${
+        eventType === 'URGENT_BRIDAL_GROOM'
+          ? 'URGENT Bridal/Groom'
+          : eventType === 'RESCHEDULE_CONFIRMED'
+            ? 'Rescheduled'
+            : 'Confirmed'
+      } ${spokenWhen} · Barber: ${barberName} · ${servicesText}`
+    : eventType === 'PRICE_MENU_SENT'
+      ? `WhatsApp Auto-Sent Rate Menu to ${clientName}`
+      : eventType === 'BARBER_BUSY_REROUTED'
+        ? `Bot Auto-Rerouted ${spokenWhen} · Requested ${barberName} (Busy)`
+        : `Reminder Reply (${spokenWhen}) · ${clientName}: "${rawBody}"`;
     setVoiceLogs((prev) => [
       {
         id: `vlog-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
@@ -8652,10 +8750,13 @@ const sortedBookings = bookings
     type="date"
     dir="ltr"
     value={leaveDate}
-    onChange={e => {
-      setLeaveDate(e.target.value);
-      if (leaveEndDate < e.target.value) setLeaveEndDate(e.target.value);
-    }}
+    onChange={(e) => {
+  setLeaveDatesTouched(true);
+  setLeaveDate(e.target.value);
+  if (leaveEndDate < e.target.value) {
+    setLeaveEndDate(e.target.value);
+  }
+}}
     className="w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-3 text-xs font-mono text-[#F0F6FC]"
   />
 </label>
@@ -8669,7 +8770,10 @@ const sortedBookings = bookings
     dir="ltr"
     min={leaveDate}
     value={leaveEndDate}
-    onChange={e => setLeaveEndDate(e.target.value)}
+    onChange={(e) => {
+  setLeaveDatesTouched(true);
+  setLeaveEndDate(e.target.value);
+}}
     className="w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-3 text-xs font-mono text-[#F0F6FC]"
   />
 </label>
@@ -8689,42 +8793,108 @@ const sortedBookings = bookings
   >
     {leaveFullDay
   ? localizedOwnerText(ownerLang, 'Full Day Off', 'پورے دن کی چھٹی', 'إجازة ليوم كامل')
-  : localizedOwnerText(ownerLang, 'Time Window', 'مخصوص وقت', 'فترة زمنية')}
+  : localizedOwnerText(
+    ownerLang,
+    'Short Leave',
+    'مختصر چھٹی',
+    'إجازة قصيرة'
+  )}
   </button>
 </label>
 
                                     {!leaveFullDay && (
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <input
-                        type="text"
-                        dir="ltr"
-                        value={leaveStartTime}
-                        onChange={(e) => setLeaveStartTime(e.target.value)}
-                        placeholder="12:00 PM"
-                        aria-label={localizedOwnerText(
-                          ownerLang,
-                          'Leave start time',
-                          'چھٹی شروع ہونے کا وقت',
-                          'وقت بداية الإجازة'
-                        )}
-                        className="min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-2 text-xs font-mono text-[#F0F6FC]"
-                      />
-                      <input
-                        type="text"
-                        dir="ltr"
-                        value={leaveEndTime}
-                        onChange={(e) => setLeaveEndTime(e.target.value)}
-                        placeholder="04:00 PM"
-                        aria-label={localizedOwnerText(
-                          ownerLang,
-                          'Leave end time',
-                          'چھٹی ختم ہونے کا وقت',
-                          'وقت نهاية الإجازة'
-                        )}
-                        className="min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-2 text-xs font-mono text-[#F0F6FC]"
-                      />
-                    </div>
-                  )}
+  <div className="grid grid-cols-2 gap-2">
+    <div className="space-y-1">
+      <span className="text-[10px] font-mono text-[#8B949E]">
+        {localizedOwnerText(ownerLang, 'Start Time', 'شروع کا وقت', 'وقت البداية')}
+      </span>
+      <div className="grid grid-cols-3 gap-1">
+        <select
+          value={startHour}
+          onChange={(e) =>
+            updateLeaveTimePart(leaveStartTime, setLeaveStartTime, 'hour', e.target.value)
+          }
+          aria-label={localizedOwnerText(ownerLang, 'Start hour', 'شروع کا گھنٹہ', 'ساعة البداية')}
+          className="min-w-0 w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-1 text-xs font-mono text-[#F0F6FC]"
+        >
+          {Array.from({ length: 12 }, (_, i) => {
+            const hour = String(i + 1).padStart(2, '0');
+            return <option key={hour} value={hour}>{hour}</option>;
+          })}
+        </select>
+        <select
+          value={startMinute}
+          onChange={(e) =>
+            updateLeaveTimePart(leaveStartTime, setLeaveStartTime, 'minute', e.target.value)
+          }
+          aria-label={localizedOwnerText(ownerLang, 'Start minute', 'شروع کے منٹ', 'دقائق البداية')}
+          className="min-w-0 w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-1 text-xs font-mono text-[#F0F6FC]"
+        >
+          {Array.from({ length: 60 }, (_, i) => {
+            const minute = String(i).padStart(2, '0');
+            return <option key={minute} value={minute}>{minute}</option>;
+          })}
+        </select>
+        <select
+          value={startPeriod}
+          onChange={(e) =>
+            updateLeaveTimePart(leaveStartTime, setLeaveStartTime, 'period', e.target.value)
+          }
+          aria-label={localizedOwnerText(ownerLang, 'Start AM or PM', 'شروع صبح یا شام', 'صباحاً أو مساءً للبداية')}
+          className="min-w-0 w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-1 text-xs font-mono text-[#F0F6FC]"
+        >
+          <option value="AM">AM</option>
+          <option value="PM">PM</option>
+        </select>
+      </div>
+    </div>
+
+    <div className="space-y-1">
+      <span className="text-[10px] font-mono text-[#8B949E]">
+        {localizedOwnerText(ownerLang, 'End Time', 'چھٹی ختم ہونے کا وقت', 'وقت النهاية')}
+      </span>
+      <div className="grid grid-cols-3 gap-1">
+        <select
+          value={endHour}
+          onChange={(e) =>
+            updateLeaveTimePart(leaveEndTime, setLeaveEndTime, 'hour', e.target.value)
+          }
+          aria-label={localizedOwnerText(ownerLang, 'End hour', 'اختتام کا گھنٹہ', 'ساعة النهاية')}
+          className="min-w-0 w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-1 text-xs font-mono text-[#F0F6FC]"
+        >
+          {Array.from({ length: 12 }, (_, i) => {
+            const hour = String(i + 1).padStart(2, '0');
+            return <option key={hour} value={hour}>{hour}</option>;
+          })}
+        </select>
+        <select
+          value={endMinute}
+          onChange={(e) =>
+            updateLeaveTimePart(leaveEndTime, setLeaveEndTime, 'minute', e.target.value)
+          }
+          aria-label={localizedOwnerText(ownerLang, 'End minute', 'اختتام کے منٹ', 'دقائق النهاية')}
+          className="min-w-0 w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-1 text-xs font-mono text-[#F0F6FC]"
+        >
+          {Array.from({ length: 60 }, (_, i) => {
+            const minute = String(i).padStart(2, '0');
+            return <option key={minute} value={minute}>{minute}</option>;
+          })}
+        </select>
+        <select
+          value={endPeriod}
+          onChange={(e) =>
+            updateLeaveTimePart(leaveEndTime, setLeaveEndTime, 'period', e.target.value)
+          }
+          aria-label={localizedOwnerText(ownerLang, 'End AM or PM', 'اختتام صبح یا شام', 'صباحاً أو مساءً للنهاية')}
+          className="min-w-0 w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-1 text-xs font-mono text-[#F0F6FC]"
+        >
+          <option value="AM">AM</option>
+          <option value="PM">PM</option>
+        </select>
+      </div>
+    </div>
+  </div>
+)}
 
                   <input
                     type="text"
@@ -8771,10 +8941,19 @@ const sortedBookings = bookings
           'إجازة ليوم كامل'
         )
       : (
-          <span dir="ltr" className="inline-block">
-            {lv.startTime} – {lv.endTime}
-          </span>
-        )}
+    <>
+      {localizedOwnerText(
+        ownerLang,
+        'Short Leave',
+        'مختصر چھٹی',
+        'إجازة قصيرة'
+      )}
+      {' · '}
+      <span dir="ltr" className="inline-block">
+        {lv.startTime} – {lv.endTime}
+      </span>
+    </>
+  )}
   </span>
   {lv.reason ? ` · ${lv.reason}` : ''}
 </p>
