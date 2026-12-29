@@ -215,7 +215,7 @@ export default function App() {
    const [activeTab, setActiveTab] = useState<TabName>('Overview');
 
 const [salonOwnerSection, setSalonOwnerSection] = useState<
-  'LIVE' | 'CUSTOMERS' | 'HISTORY' | 'UPCOMING' | 'PASSES' | 'VOICE' | 'MANAGE'
+  'LIVE' | 'HISTORY' | 'UPCOMING' | 'PASSES' | 'VOICE' | 'MANAGE'
 >('LIVE');
 
 
@@ -1233,24 +1233,13 @@ const [salonOwnerSection, setSalonOwnerSection] = useState<
                     badge: false,
                   },
                     {
-                      id: 'CUSTOMERS' as const,
-                      label:
-                        salonOwnerUiLang === 'ur'
-                          ? 'Customer History'
-                          : salonOwnerUiLang === 'ar'
-                          ? 'سجل العملاء'
-                          : 'Customers',
-                      Icon: Bookmark,
-                      badge: false,
-                    },
-                    {
                       id: 'HISTORY' as const,
                     label:
-                      salonOwnerUiLang === 'ur'
-                        ? 'اپائنٹمنٹ ہسٹری'
-                        : salonOwnerUiLang === 'ar'
-                        ? 'سجل المواعيد'
-                        : 'Appointment History',
+  salonOwnerUiLang === 'ur'
+    ? 'کسٹمرز اور اپائنٹمنٹ ہسٹری'
+    : salonOwnerUiLang === 'ar'
+    ? 'العملاء وسجل المواعيد'
+    : 'Customers & History',
                     Icon: History,
                     badge: false,
                   },
@@ -2016,11 +2005,11 @@ const [salonOwnerSection, setSalonOwnerSection] = useState<
                   id: 'HISTORY' as const,
                   Icon: History,
                   label:
-                    salonOwnerUiLang === 'ur'
-                      ? 'اپائنٹمنٹ ہسٹری'
-                      : salonOwnerUiLang === 'ar'
-                      ? 'سجل المواعيد'
-                      : 'Appointment History',
+  salonOwnerUiLang === 'ur'
+    ? 'کسٹمرز اور ہسٹری'
+    : salonOwnerUiLang === 'ar'
+    ? 'العملاء والسجل'
+    : 'Customers & History',
                   dot: false,
                 },
                 {

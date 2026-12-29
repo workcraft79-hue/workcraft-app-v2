@@ -33,6 +33,7 @@ import type {
   SalonDeal,
 } from '../types/concierge';
 import { LOGO_URL } from '../data/portalData';
+import { formatBookingDate } from '../lib/bookingDateFormat';
 import { PhoneE164Input, deriveDefaultDialCode } from './phoneE164input';
 
 interface BeforeInstallPromptEvent extends Event {
@@ -820,7 +821,7 @@ function buildUpcomingDates(
         : i === 1
         ? copy.tomorrowLabel
         : copy.weekdaysShort[dt.getUTCDay()] || '';
-    const sub = `${dt.getUTCDate()} ${copy.monthsShort[dt.getUTCMonth()] || ''}`.trim();
+    const sub = `${dt.getUTCDate()} ${copy.monthsShort[dt.getUTCMonth()] || ''} ${yyyy}`.trim();
     out.push({ date: iso, top, sub });
   }
   return out;
@@ -1765,32 +1766,7 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
 </option>
               ))}
             </select>
-                        {!confirmedResult?.appointment && (
-              <button
-                type="button"
-                onClick={() => {
-    if (onClose) {
-      onClose();
-      return;
-    }
 
-     idempotencyKeyRef.current = makeIdempotencyKey();
-    onConfirmationCleared?.();
-    setConfirmedResult(null);
-    setIsCanceledInFlow(false);
-    setReschedOpen(false);
-    setConfirmCancelOpen(false);
-    setConfirmationActionBanner(null);
-    setServicesCollapsed(false);
-    setDateCollapsed(false);
-    setTimeCollapsed(false);
-    setAvailabilityReloadTick((t) => t + 1);
-  }}
-  className="flex-1 min-h-[48px] rounded-xl bg-[#06B6D4] hover:bg-[#0891B2] text-[#0D1117] text-xs font-bold uppercase tracking-wide transition"
-                >
-                  {copy.doneBtn}
-                </button>
-            )}
           </div>
         </header>
 
@@ -1895,7 +1871,7 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs text-[#8B949E]">{copy.dateTimeRow}</span>
                   <span dir="ltr" className="font-mono font-semibold text-[#F0F6FC] tabular-nums">
-                    {confirmedResult.appointment.appointmentDate} · {confirmedResult.appointment.timeSlot}
+                    {formatBookingDate(confirmedResult.appointment.appointmentDate)} · {confirmedResult.appointment.timeSlot}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
@@ -2658,7 +2634,7 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                         <span>{copy.selectDate}</span>
                       </div>
                       <p className="text-xs font-semibold text-[#F0F6FC] mt-0.5">
-                        {selectedDateMeta ? `${selectedDateMeta.top} · ${selectedDateMeta.sub}` : selectedDate}
+                        {selectedDateMeta ? `${selectedDateMeta.top} · ${selectedDateMeta.sub}` : formatBookingDate(selectedDate)}
                       </p>
                     </div>
                     <button
@@ -2956,7 +2932,7 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                   </p>
                   <div className="flex items-center justify-between text-[#8B949E] font-mono pt-1 border-t border-[#30363D]">
                     <span dir="ltr">
-                      {selectedDate || '—'} · {selectedTimeSlot || '—'}
+                      {selectedDate ? formatBookingDate(selectedDate) : '—'} · {selectedTimeSlot || '—'}
                     </span>
                     <span>{selectedBarber || '—'}</span>
                   </div>

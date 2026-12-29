@@ -13,8 +13,10 @@ import {
   Star,
   User,
   XCircle,
+  X,
 } from 'lucide-react';
 import { LOGO_URL } from '../data/portalData';
+import { formatBookingDate } from '../lib/bookingDateFormat';
 import type {
   BookingManagementPayload,
   CustomerAvailabilityResponse,
@@ -92,7 +94,7 @@ export const MyBookingPage: React.FC<MyBookingPageProps> = ({
           previous.appointmentDate !== data.appointmentDate ||
           previous.timeSlot !== data.timeSlot
         ) {
-          updates.push(`new time: ${data.appointmentDate} at ${data.timeSlot}`);
+          updates.push(`new time: ${formatBookingDate(data.appointmentDate)} at ${data.timeSlot}`);
         }
         setActionBanner(`Salon update: your booking has been updated — ${updates.join('; ')}.`);
       }
@@ -126,7 +128,7 @@ export const MyBookingPage: React.FC<MyBookingPageProps> = ({
     setLoadingSlots(true);
     setAvailability(null);
     setSelectedTimeSlot('');
-    setSelectedBarber('');
+    setSelectedBarber(booking.barberName);
     // The server ignores this customer's own booking, so their current stylist shows as free to them.
     fetch(
       `/api/public/bookings/${encodeURIComponent(token)}/availability?date=${encodeURIComponent(reschedDate)}`
@@ -138,13 +140,12 @@ export const MyBookingPage: React.FC<MyBookingPageProps> = ({
         const firstOpen = data.slots.find((s) => s.availableBarberCount > 0) || data.slots[0];
         if (firstOpen) {
           setSelectedTimeSlot(firstOpen.timeSlot);
-          const availBarber =
-            firstOpen.barbers.find((b) => b.name === booking.barberName && b.available) ||
-            firstOpen.barbers.find((b) => b.available);
-          setSelectedBarber(availBarber?.name || '');
+          // Preserve the customer's original stylist. Availability is displayed
+          // separately and is still enforced by the server when rescheduling.
+          setSelectedBarber(booking.barberName);
         } else {
           setSelectedTimeSlot('');
-          setSelectedBarber('');
+          setSelectedBarber(booking.barberName);
         }
       })
       .catch(() => {
@@ -272,9 +273,21 @@ export const MyBookingPage: React.FC<MyBookingPageProps> = ({
   const statusMeta = STATUS_LABELS[booking.status];
   const currentSlotObj =
     availability?.slots.find((s) => s.timeSlot === selectedTimeSlot) || null;
-  const freeBarbers = currentSlotObj
-    ? currentSlotObj.barbers.filter((b) => b.available)
-    : [];
+  const slotBarbers = currentSlotObj?.barbers || [];
+  const selectorBarbers = [...slotBarbers];
+
+  // Keep the original booking stylist visible even if the availability
+  // response does not include them for this slot.
+  if (
+    booking.barberName &&
+    !selectorBarbers.some((barber) => barber.name === booking.barberName)
+  ) {
+    selectorBarbers.unshift({
+      name: booking.barberName,
+      available: false,
+      reason: 'Availability not confirmed for this slot',
+    });
+  }
   const canReschedule = booking.status === 'CONFIRMED';
   const canCancel = booking.status === 'CONFIRMED' || booking.status === 'IN_CHAIR';
 
@@ -307,6 +320,25 @@ export const MyBookingPage: React.FC<MyBookingPageProps> = ({
               Return to Confirmation
             </button>
           )}
+          <button
+            type="button"
+            aria-label="Close booking details"
+            title="Close booking details"
+            onClick={() => {
+              if (returnToConfirmationPath) {
+                if (onNavigate) onNavigate(returnToConfirmationPath);
+                else window.location.assign(returnToConfirmationPath);
+                return;
+              }
+              onBookNewVisit?.();
+              const path = `/s/${encodeURIComponent(booking.salonPublicCode)}`;
+              if (onNavigate) onNavigate(path);
+              else window.location.assign(path);
+            }}
+            className="size-10 rounded-xl border border-[#30363D] bg-[#161B22] hover:border-[#06B6D4] text-[#8B949E] hover:text-[#06B6D4] inline-flex items-center justify-center shrink-0"
+          >
+            <X className="size-4" />
+          </button>
           <a
             href={`/s/${encodeURIComponent(booking.salonPublicCode)}`}
                         onClick={(e) => {
@@ -371,7 +403,7 @@ export const MyBookingPage: React.FC<MyBookingPageProps> = ({
                 <span>Date &amp; Arrival Time</span>
               </span>
               <p dir="ltr" className="font-mono font-bold text-[#F0F6FC] tabular-nums">
-                {booking.appointmentDate} · {booking.timeSlot}
+                {formatBookingDate(booking.appointmentDate)} · {booking.timeSlot}
               </p>
               <p className="text-xs font-mono text-[#8B949E] tabular-nums">
                 Duration: {booking.durationMins} min
@@ -521,12 +553,12 @@ export const MyBookingPage: React.FC<MyBookingPageProps> = ({
                       onChange={(e) => setSelectedBarber(e.target.value)}
                       className="w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-3 text-xs text-[#F0F6FC]"
                     >
-                      {freeBarbers.length === 0 ? (
-                        <option value="">No free stylist at selected time</option>
+                      {selectorBarbers.length === 0 ? (
+                        <option value={booking.barberName}>{booking.barberName} (Availability not confirmed)</option>
                       ) : (
-                        freeBarbers.map((b) => (
-                          <option key={b.name} value={b.name}>
-                            {b.name} (Available)
+                        selectorBarbers.map((barber) => (
+                          <option key={barber.name} value={barber.name}>
+                            {barber.name} ({barber.available ? 'Available' : 'Unavailable'})
                           </option>
                         ))
                       )}
@@ -552,10 +584,7 @@ export const MyBookingPage: React.FC<MyBookingPageProps> = ({
                           disabled={noBarbers}
                           onClick={() => {
                             setSelectedTimeSlot(slot.timeSlot);
-                            const availB =
-                              slot.barbers.find((b) => b.name === selectedBarber && b.available) ||
-                              slot.barbers.find((b) => b.available);
-                            setSelectedBarber(availB?.name || '');
+                            // Do not silently change the customer's selected stylist.
                           }}
                           className={`min-h-[44px] rounded-xl border px-2 py-1.5 text-xs font-mono font-bold tabular-nums transition ${
                             active
@@ -585,7 +614,7 @@ export const MyBookingPage: React.FC<MyBookingPageProps> = ({
             {confirmingCancel && (
               <div className="border-t border-[#21262D] pt-4 space-y-3">
                 <p className="text-xs text-[#FCA5A5]">
-                  Cancel your {booking.appointmentDate} at {booking.timeSlot} appointment? This frees the chair for other clients immediately.
+                  Cancel your {formatBookingDate(booking.appointmentDate)} at {booking.timeSlot} appointment? This frees the chair for other clients immediately.
                 </p>
                 <input
                   type="text"

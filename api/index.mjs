@@ -2024,6 +2024,20 @@ async function updateBookingStatusInPostgres(params, actor) {
       }
       const currentBooking = mapRawBookingRow(lockRes.rows[0]);
       const prevStatus = currentBooking.status;
+      if (params.nextStatus === "NO_SHOW") {
+        const offsetMs = currentBooking.timezoneOffsetHours * 60 * 60 * 1e3;
+        const bookingLocalDate = new Date(
+          new Date(currentBooking.startsAtIso).getTime() + offsetMs
+        ).toISOString().slice(0, 10);
+        const todayLocalDate = new Date(Date.now() + offsetMs).toISOString().slice(0, 10);
+        if (bookingLocalDate !== todayLocalDate) {
+          return {
+            ok: false,
+            statusCode: 409,
+            error: "An appointment can only be marked Not Visited on its scheduled day."
+          };
+        }
+      }
       if (prevStatus === "COMPLETED" && params.nextStatus !== "COMPLETED" && params.nextStatus !== "NO_SHOW") {
         return {
           ok: false,

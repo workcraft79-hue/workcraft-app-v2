@@ -2539,6 +2539,23 @@ export async function updateBookingStatusInPostgres(
 
       const currentBooking = mapRawBookingRow(lockRes.rows[0]);
       const prevStatus = currentBooking.status;
+            if (params.nextStatus === 'NO_SHOW') {
+        const offsetMs = currentBooking.timezoneOffsetHours * 60 * 60 * 1000;
+        const bookingLocalDate = new Date(
+          new Date(currentBooking.startsAtIso).getTime() + offsetMs
+        ).toISOString().slice(0, 10);
+        const todayLocalDate = new Date(Date.now() + offsetMs)
+          .toISOString()
+          .slice(0, 10);
+
+        if (bookingLocalDate !== todayLocalDate) {
+          return {
+            ok: false as const,
+            statusCode: 409,
+            error: 'An appointment can only be marked Not Visited on its scheduled day.',
+          };
+        }
+      }
 
       if (
         prevStatus === 'COMPLETED' &&

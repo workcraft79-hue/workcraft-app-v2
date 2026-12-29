@@ -1821,12 +1821,10 @@ interface SalonOwnerDashboardProps {
   onboardedData?: OnboardedSalonPayload | null;
   isFounderInspector?: boolean;
 
-sectionMode?: 'LIVE' | 'CUSTOMERS' | 'HISTORY' | 'UPCOMING' | 'PASSES' | 'VOICE' | 'MANAGE';
-
-
 onSectionModeChange?: (
-  mode: 'LIVE' | 'CUSTOMERS' | 'HISTORY' | 'UPCOMING' | 'PASSES' | 'VOICE' | 'MANAGE'
+  mode: 'LIVE' | 'HISTORY' | 'UPCOMING' | 'PASSES' | 'VOICE' | 'MANAGE'
 ) => void;
+sectionMode?: 'LIVE' | 'HISTORY' | 'UPCOMING' | 'PASSES' | 'VOICE' | 'MANAGE';
 
   onOwnerLangChange?: (lang: 'en' | 'ur' | 'ar') => void;
   externalHardwareAction?: { type: 'WAKE' | 'AUX' | 'TEST_SPEAKER'; seq: number } | null;
@@ -1988,13 +1986,11 @@ export const SalonOwnerDashboard: React.FC<SalonOwnerDashboardProps> = ({
 
 type OwnerSectionMode =
   | 'LIVE'
-  | 'CUSTOMERS'
   | 'HISTORY'
   | 'UPCOMING'
   | 'PASSES'
   | 'VOICE'
   | 'MANAGE';
-
 
   const [internalSectionMode, setInternalSectionMode] =
     useState<OwnerSectionMode>('LIVE');
@@ -3648,6 +3644,8 @@ const [endHour = '04', endMinute = '00'] = endClock.split(':');
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [historyReloadKey, setHistoryReloadKey] = useState(0);
+ const [customerHistoryView, setCustomerHistoryView] =
+  useState<'APPOINTMENTS' | 'CUSTOMER'>('APPOINTMENTS');
     // Customer History has independent search and selected-customer state.
   const [customerPhoneSearch, setCustomerPhoneSearch] = useState('');
   const [customerNameSearch, setCustomerNameSearch] = useState('');
@@ -4895,7 +4893,6 @@ const timeLabel = `${getLocalPart('hour')}:${getLocalPart('minute')} ${getLocalP
             durationMins: Number(booking.totalDurationMins || 35),
             scheduledEndMs: Date.parse(booking.endsAtIso),
             sourceType,
-            chairLabel: barberChairs[booking.stylistName],
             status,
           };
         });
@@ -4940,7 +4937,7 @@ const timeLabel = `${getLocalPart('hour')}:${getLocalPart('minute')} ${getLocalP
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [currentSalon.id, isFounderInspector, barberChairs]);
+  }, [currentSalon.id, isFounderInspector]);
 
   // Recent public QR registrations are read from the tenant-scoped PostgreSQL customer records.
   useEffect(() => {
@@ -7237,36 +7234,6 @@ const sortedBookings = bookings
                           <Volume2 className="size-4" />
                         </button>
 
-                        {booking.status !== 'COMPLETED' && (
-                          <button
-                            type="button"
-                            onClick={() => handleToggleFlagBooking(booking.id)}
-                            className={`min-h-[48px] min-w-[48px] grid place-items-center rounded-xl border transition ${
-                              booking.flagged
-                                ? 'border-[#9E6A03] bg-[#3B2E0B] text-[#D29922]'
-                                : 'border-[#30363D] bg-[#161B22] text-[#8B949E] hover:text-[#D29922]'
-                            }`}
-                            title={
-                              booking.flagged
-                                ? 'Flagged (excluded from 15m auto-done)'
-                                : 'Flag to prevent 15m auto-completion'
-                            }
-                            aria-label="Toggle flag"
-                          >
-                            <Flag className="size-4" />
-                          </button>
-                        )}
-
-                        {booking.status === 'CONFIRMED' && (
-                          <button
-                            type="button"
-                            onClick={() => handleUpdateStatus(booking.id, 'IN_CHAIR')}
-                            className="min-h-[48px] rounded-xl border border-[#9E6A03] bg-[#3B2E0B] hover:bg-[#3B2E0B]/80 px-3 py-2 text-xs font-mono font-bold text-[#D29922] transition"
-                          >
-                            {ui.seatBtn}
-                          </button>
-                        )}
-
                         {booking.status === 'COMPLETED' ? (
                           <button
                             type="button"
@@ -7288,37 +7255,7 @@ const sortedBookings = bookings
                           <span className="min-h-[48px] inline-flex items-center gap-1.5 rounded-xl border border-[#6E7681] bg-[#21262D]/50 px-3 py-2 text-[11px] font-mono font-bold text-[#8B949E]">
                             CANCELLED
                           </span>
-                        ) : (
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {booking.status === 'CONFIRMED' && (
-                              <button
-                                type="button"
-                                onClick={() => openOwnerRescheduleModal(booking)}
-                                className="min-h-[48px] rounded-xl border border-[#06B6D4] bg-[#0D2138] hover:bg-[#06B6D4]/20 px-3 py-2 text-xs font-mono font-bold text-[#06B6D4] inline-flex items-center gap-1.5 transition"
-                              >
-                                <RefreshCw className="size-3.5" />
-                                <span>Reschedule</span>
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => handleUpdateStatus(booking.id, 'COMPLETED')}
-                              className="min-h-[48px] rounded-xl border border-[#116329] bg-[#0D3822] hover:bg-[#116329]/60 px-3.5 py-2 text-xs font-mono font-bold text-[#3FB950] transition active:scale-95"
-                            >
-                              {ui.markDone}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleUpdateStatus(booking.id, 'CANCELED')}
-                              className="min-h-[48px] rounded-xl border border-[#da3633] bg-[#4C1C1D] hover:bg-[#5e2223] px-3 py-2 text-xs font-mono font-bold text-[#F85149] inline-flex items-center gap-1 transition"
-                              title="Cancel booking"
-                              aria-label="Cancel booking"
-                            >
-                              <X className="size-4" />
-                              <span>Cancel</span>
-                            </button>
-                          </div>
-                        )}
+                        ) : null}
                       </div>
                     </div>
                   </div>
@@ -7473,10 +7410,54 @@ const sortedBookings = bookings
         </div>
       )}
 
+      {/* CUSTOMERS & HISTORY — INTERNAL VIEW NAVIGATION */}
+      {currentSectionMode === 'HISTORY' && (
+        <div
+          className="flex flex-wrap gap-2 rounded-2xl border border-[#30363D] bg-[#161B22] p-2"
+          dir={isOwnerRtl ? 'rtl' : 'ltr'}
+        >
+          <button
+            type="button"
+            onClick={() => setCustomerHistoryView('APPOINTMENTS')}
+            aria-pressed={customerHistoryView === 'APPOINTMENTS'}
+            className={`rounded-xl px-4 py-2.5 text-sm font-bold transition-colors ${
+              customerHistoryView === 'APPOINTMENTS'
+                ? 'bg-[#06B6D4] text-[#0D1117]'
+                : 'bg-[#0D1117] text-[#8B949E] hover:text-[#F0F6FC]'
+            }`}
+          >
+            {localizedOwnerText(
+              ownerLang,
+              'All Appointments',
+              'تمام اپائنٹمنٹس',
+              'كل المواعيد'
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setCustomerHistoryView('CUSTOMER')}
+            aria-pressed={customerHistoryView === 'CUSTOMER'}
+            className={`rounded-xl px-4 py-2.5 text-sm font-bold transition-colors ${
+              customerHistoryView === 'CUSTOMER'
+                ? 'bg-[#06B6D4] text-[#0D1117]'
+                : 'bg-[#0D1117] text-[#8B949E] hover:text-[#F0F6FC]'
+            }`}
+          >
+            {localizedOwnerText(
+              ownerLang,
+              'Find a Customer',
+              'کسٹمر تلاش کریں',
+              'ابحث عن عميل'
+            )}
+          </button>
+        </div>
+      )}
+
       {/* ========================================================================= */}
       {/* VIEW 2: APPOINTMENT HISTORY — READ-ONLY PAGINATED RECORDS                 */}
       {/* ========================================================================= */}
-      {currentSectionMode === 'HISTORY' && (
+      {currentSectionMode === 'HISTORY' && customerHistoryView === 'APPOINTMENTS' && (
         <div className="space-y-4" dir={isOwnerRtl ? 'rtl' : 'ltr'}>
           <section className="rounded-2xl border border-[#30363D] bg-[#161B22] p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#30363D] pb-3">
@@ -7646,9 +7627,8 @@ const sortedBookings = bookings
         </div>
       )}
 
-
       {/* CUSTOMER HISTORY — READ-ONLY CUSTOMER SEARCH AND BOOKING RECORDS */}
-      {currentSectionMode === 'CUSTOMERS' && (
+      {currentSectionMode === 'HISTORY' && customerHistoryView === 'CUSTOMER' && (
         <div className="space-y-4" dir={isOwnerRtl ? 'rtl' : 'ltr'}>
           <section className="rounded-2xl border border-[#30363D] bg-[#161B22] p-4 sm:p-5 space-y-4">
             <div className="flex items-center gap-2 border-b border-[#30363D] pb-3">
