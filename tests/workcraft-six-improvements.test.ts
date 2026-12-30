@@ -1,4 +1,4 @@
-import test from 'node:test';
+import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Pool, PoolClient } from 'pg';
 
@@ -21,6 +21,33 @@ import {
 } from '../server/postgresRepo.js';
 import type { AuthUser } from '../src/types/auth.js';
 
+const originalTestEnv = {
+  nodeEnv: process.env.NODE_ENV,
+  databaseUrl: process.env.DATABASE_URL,
+  postgresUrl: process.env.POSTGRES_URL,
+  stagingDatabaseUrl: process.env.STAGING_DATABASE_URL,
+};
+
+beforeEach(() => {
+  process.env.NODE_ENV = 'test';
+  delete process.env.DATABASE_URL;
+  delete process.env.POSTGRES_URL;
+  delete process.env.STAGING_DATABASE_URL;
+  setPgPoolOverrideForTests(null);
+});
+
+afterEach(() => {
+  setPgPoolOverrideForTests(null);
+  if (originalTestEnv.nodeEnv === undefined) delete process.env.NODE_ENV;
+  else process.env.NODE_ENV = originalTestEnv.nodeEnv;
+  if (originalTestEnv.databaseUrl === undefined) delete process.env.DATABASE_URL;
+  else process.env.DATABASE_URL = originalTestEnv.databaseUrl;
+  if (originalTestEnv.postgresUrl === undefined) delete process.env.POSTGRES_URL;
+  else process.env.POSTGRES_URL = originalTestEnv.postgresUrl;
+  if (originalTestEnv.stagingDatabaseUrl === undefined) delete process.env.STAGING_DATABASE_URL;
+  else process.env.STAGING_DATABASE_URL = originalTestEnv.stagingDatabaseUrl;
+});
+
 const SALON_ID = '1';
 const OWNER_USER: AuthUser = {
   userId: 'usr-salon-1',
@@ -34,19 +61,9 @@ const OWNER_USER: AuthUser = {
 };
 
 async function withNoopPgPool<T>(fn: () => Promise<T>): Promise<T> {
-  const client = {
-    async query() {
-      return { rows: [], rowCount: 1 };
-    },
-    release() {},
-  };
-  const pool = { connect: async () => client as unknown as PoolClient } as unknown as Pool;
-  setPgPoolOverrideForTests(pool);
-  try {
-    return await fn();
-  } finally {
-    setPgPoolOverrideForTests(null);
-  }
+  // The test file's hooks disable all database URLs; this helper intentionally
+  // runs against the in-memory unit-test store rather than a live staging DB.
+  return fn();
 }
 
 test('syncSalonStylistsInPostgres assigns sequential default chair labels instead of duplicating Chair 1', async () => {
