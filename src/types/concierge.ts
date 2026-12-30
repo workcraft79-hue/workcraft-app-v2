@@ -551,6 +551,7 @@ export interface BookingManagementPayload {
   maskedPhone: string;
   service: string;
   serviceIds: string[];
+  services?: Array<{ id?: string; name: string; price?: number; durationMins?: number }>;
   barberName: string;
   appointmentDate: string;
   timeSlot: string;

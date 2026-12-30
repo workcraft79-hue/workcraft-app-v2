@@ -116,6 +116,9 @@ export const MyBookingPage: React.FC<MyBookingPageProps> = ({
 
   useEffect(() => {
     void loadBooking();
+  }, [token]);
+
+  useEffect(() => {
     // Pause background refresh while the customer is editing a reschedule form.
     if (isRescheduling) return;
     const refresh = window.setInterval(() => void loadBooking(true), 10000);
@@ -137,15 +140,20 @@ export const MyBookingPage: React.FC<MyBookingPageProps> = ({
       .then((data: CustomerAvailabilityResponse) => {
         if (cancelled) return;
         setAvailability(data);
-        const firstOpen = data.slots.find((s) => s.availableBarberCount > 0) || data.slots[0];
+        const openSlots = data.slots.filter((s) => s.availableBarberCount > 0);
+        const firstOpen = openSlots[0] || data.slots[0];
         if (firstOpen) {
           setSelectedTimeSlot(firstOpen.timeSlot);
-          // Preserve the customer's original stylist. Availability is displayed
-          // separately and is still enforced by the server when rescheduling.
-          setSelectedBarber(booking.barberName);
+          const originalAtSlot = firstOpen.barbers.find((b) => b.name === booking.barberName);
+          if (originalAtSlot?.available) {
+            setSelectedBarber(originalAtSlot.name);
+          } else {
+            const firstAvailable = firstOpen.barbers.find((b) => b.available);
+            setSelectedBarber(firstAvailable?.name || '');
+          }
         } else {
           setSelectedTimeSlot('');
-          setSelectedBarber(booking.barberName);
+          setSelectedBarber('');
         }
       })
       .catch(() => {
@@ -157,7 +165,7 @@ export const MyBookingPage: React.FC<MyBookingPageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isRescheduling, booking, reschedDate]);
+  }, [isRescheduling, booking, reschedDate, token]);
 
   const handleDownloadIcs = () => {
     if (!booking?.icsContent) return;
@@ -276,8 +284,7 @@ export const MyBookingPage: React.FC<MyBookingPageProps> = ({
   const slotBarbers = currentSlotObj?.barbers || [];
   const selectorBarbers = [...slotBarbers];
 
-  // Keep the original booking stylist visible even if the availability
-  // response does not include them for this slot.
+  // Keep the original booking stylist visible so customers can see if they are unavailable.
   if (
     booking.barberName &&
     !selectorBarbers.some((barber) => barber.name === booking.barberName)
@@ -285,9 +292,20 @@ export const MyBookingPage: React.FC<MyBookingPageProps> = ({
     selectorBarbers.unshift({
       name: booking.barberName,
       available: false,
-      reason: 'Availability not confirmed for this slot',
+      reason: 'Unavailable for this slot',
     });
   }
+  const originalBarberAtSlot = selectorBarbers.find((b) => b.name === booking.barberName) || null;
+  const selectedBarberObj = selectorBarbers.find((b) => b.name === selectedBarber) || null;
+  const selectedBarberAvailable = Boolean(selectedBarberObj?.available);
+  const serviceLines: Array<{ id?: string; name: string; price?: number; durationMins?: number }> =
+    Array.isArray(booking.services) && booking.services.length > 0
+      ? booking.services
+      : booking.service
+          .split(/\s*\+\s*/)
+          .map((name) => name.trim())
+          .filter(Boolean)
+          .map((name) => ({ name }));
   const canReschedule = booking.status === 'CONFIRMED';
   const canCancel = booking.status === 'CONFIRMED' || booking.status === 'IN_CHAIR';
 
@@ -296,8 +314,8 @@ export const MyBookingPage: React.FC<MyBookingPageProps> = ({
     <main className="min-h-screen bg-[#0D1117] text-[#F0F6FC] flex flex-col items-center py-6 px-4">
       <div className="w-full max-w-2xl space-y-5">
         {/* Clean Brand + Salon Header */}
-        <header className="flex items-center justify-between gap-4 border-b border-[#21262D] pb-4">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#21262D] pb-4">
+          <div className="flex items-center gap-3 min-w-0 flex-1">
             <img
               src={LOGO_URL}
               alt="WorkCraft"
@@ -306,53 +324,41 @@ export const MyBookingPage: React.FC<MyBookingPageProps> = ({
             />
             <div className="min-w-0">
               <p className="text-xs text-[#8B949E] truncate">{booking.salonName}</p>
-              <h1 className="text-lg font-bold text-[#F0F6FC] truncate">
+              <h1 className="text-base sm:text-lg font-bold text-[#F0F6FC] truncate">
                 Booking #{booking.bookingRef}
               </h1>
             </div>
           </div>
-                    {returnToConfirmationPath && (
+          <div className="flex items-center gap-2 shrink-0">
+            <a
+              href={`/s/${encodeURIComponent(booking.salonPublicCode)}`}
+              onClick={(e) => {
+                onBookNewVisit?.();
+                if (onNavigate) {
+                  e.preventDefault();
+                  onNavigate(`/s/${encodeURIComponent(booking.salonPublicCode)}`);
+                }
+              }}
+              className="min-h-[40px] rounded-xl border border-[#30363D] bg-[#161B22] hover:border-[#06B6D4] px-3.5 text-xs font-mono font-bold text-[#06B6D4] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <span>Book New Visit</span>
+              <ExternalLink className="size-3.5" />
+            </a>
             <button
               type="button"
-              onClick={() => onNavigate?.(returnToConfirmationPath)}
-              className="min-h-[40px] rounded-xl border border-[#3FB950] bg-[#0D3822] hover:bg-[#14532D] px-3.5 text-xs font-mono font-bold text-[#A7F3D0] whitespace-nowrap shrink-0"
+              aria-label="Close booking details"
+              title="Close booking details"
+              onClick={() => {
+                onBookNewVisit?.();
+                const path = `/s/${encodeURIComponent(booking.salonPublicCode)}`;
+                if (onNavigate) onNavigate(path);
+                else window.location.assign(path);
+              }}
+              className="size-10 rounded-xl border border-[#30363D] bg-[#161B22] hover:border-[#06B6D4] text-[#8B949E] hover:text-[#06B6D4] inline-flex items-center justify-center shrink-0"
             >
-              Return to Confirmation
+              <X className="size-4" />
             </button>
-          )}
-          <button
-            type="button"
-            aria-label="Close booking details"
-            title="Close booking details"
-            onClick={() => {
-              if (returnToConfirmationPath) {
-                if (onNavigate) onNavigate(returnToConfirmationPath);
-                else window.location.assign(returnToConfirmationPath);
-                return;
-              }
-              onBookNewVisit?.();
-              const path = `/s/${encodeURIComponent(booking.salonPublicCode)}`;
-              if (onNavigate) onNavigate(path);
-              else window.location.assign(path);
-            }}
-            className="size-10 rounded-xl border border-[#30363D] bg-[#161B22] hover:border-[#06B6D4] text-[#8B949E] hover:text-[#06B6D4] inline-flex items-center justify-center shrink-0"
-          >
-            <X className="size-4" />
-          </button>
-          <a
-            href={`/s/${encodeURIComponent(booking.salonPublicCode)}`}
-                        onClick={(e) => {
-              onBookNewVisit?.();
-              if (onNavigate) {
-                e.preventDefault();
-                onNavigate(`/s/${encodeURIComponent(booking.salonPublicCode)}`);
-              }
-            }}
-            className="min-h-[40px] rounded-xl border border-[#30363D] bg-[#161B22] hover:border-[#06B6D4] px-3.5 text-xs font-mono font-bold text-[#06B6D4] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-          >
-            <span>Book New Visit</span>
-            <ExternalLink className="size-3.5" />
-          </a>
+          </div>
         </header>
 
         {actionBanner && (
@@ -410,12 +416,28 @@ export const MyBookingPage: React.FC<MyBookingPageProps> = ({
               </p>
             </div>
 
-            <div className="space-y-1">
+            <div className="space-y-1 sm:col-span-2">
               <span className="text-xs text-[#8B949E] flex items-center gap-1.5">
                 <Scissors className="size-3.5 text-[#06B6D4]" />
-                <span>Services</span>
+                <span>Booked Services ({serviceLines.length})</span>
               </span>
-              <p className="font-medium text-[#F0F6FC]">{booking.service}</p>
+              <ul className="space-y-1 rounded-xl border border-[#21262D] bg-[#0D1117] px-3 py-2">
+                {serviceLines.map((svc, idx) => (
+                  <li
+                    key={`${svc.id || svc.name}-${idx}`}
+                    className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm"
+                  >
+                    <span className="font-medium text-[#F0F6FC]">{svc.name}</span>
+                    {(typeof svc.durationMins === 'number' || typeof svc.price === 'number') && (
+                      <span dir="ltr" className="font-mono text-xs text-[#8B949E] tabular-nums">
+                        {typeof svc.durationMins === 'number' ? `${svc.durationMins} min` : ''}
+                        {typeof svc.durationMins === 'number' && typeof svc.price === 'number' ? ' · ' : ''}
+                        {typeof svc.price === 'number' ? `${booking.currencySymbol}${svc.price.toLocaleString()}` : ''}
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
             </div>
 
             <div className="space-y-1">
@@ -424,6 +446,16 @@ export const MyBookingPage: React.FC<MyBookingPageProps> = ({
                 <span>Assigned Stylist</span>
               </span>
               <p className="font-semibold text-[#F0F6FC]">{booking.barberName}</p>
+            </div>
+
+            <div className="space-y-1">
+              <span className="text-xs text-[#8B949E] block">Salon</span>
+              <p className="font-semibold text-[#F0F6FC]">{booking.salonName}</p>
+              {booking.publicContactPhone && (
+                <p dir="ltr" className="text-xs font-mono text-[#8B949E] tabular-nums">
+                  {booking.publicContactPhone}
+                </p>
+              )}
             </div>
           </div>
 
@@ -554,15 +586,26 @@ export const MyBookingPage: React.FC<MyBookingPageProps> = ({
                       className="w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-3 text-xs text-[#F0F6FC]"
                     >
                       {selectorBarbers.length === 0 ? (
-                        <option value={booking.barberName}>{booking.barberName} (Availability not confirmed)</option>
+                        <option value="">No stylists available for this slot</option>
                       ) : (
                         selectorBarbers.map((barber) => (
-                          <option key={barber.name} value={barber.name}>
-                            {barber.name} ({barber.available ? 'Available' : 'Unavailable'})
+                          <option
+                            key={barber.name}
+                            value={barber.name}
+                            disabled={!barber.available}
+                          >
+                            {barber.name} ({barber.available ? 'Available' : barber.reason || 'Unavailable'})
                           </option>
                         ))
                       )}
                     </select>
+                    {currentSlotObj && originalBarberAtSlot && !originalBarberAtSlot.available && (
+                      <p className="text-[11px] text-[#D29922]">
+                        {booking.barberName} is unavailable at {selectedTimeSlot}
+                        {originalBarberAtSlot.reason ? ` (${originalBarberAtSlot.reason})` : ''}.
+                        Please choose another available stylist.
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -584,7 +627,14 @@ export const MyBookingPage: React.FC<MyBookingPageProps> = ({
                           disabled={noBarbers}
                           onClick={() => {
                             setSelectedTimeSlot(slot.timeSlot);
-                            // Do not silently change the customer's selected stylist.
+                            const orig = slot.barbers.find((b) => b.name === booking.barberName);
+                            if (orig?.available) {
+                              setSelectedBarber(orig.name);
+                            } else {
+                              const current = slot.barbers.find((b) => b.name === selectedBarber && b.available);
+                              const fallback = slot.barbers.find((b) => b.available);
+                              setSelectedBarber(current?.name || fallback?.name || '');
+                            }
                           }}
                           className={`min-h-[44px] rounded-xl border px-2 py-1.5 text-xs font-mono font-bold tabular-nums transition ${
                             active
@@ -603,7 +653,13 @@ export const MyBookingPage: React.FC<MyBookingPageProps> = ({
 
                 <button
                   type="submit"
-                  disabled={loadingSlots || submittingReschedule || !selectedTimeSlot || !selectedBarber}
+                  disabled={
+                    loadingSlots ||
+                    submittingReschedule ||
+                    !selectedTimeSlot ||
+                    !selectedBarber ||
+                    !selectedBarberAvailable
+                  }
                   className="w-full min-h-[48px] rounded-xl bg-[#06B6D4] hover:bg-[#22D3EE] disabled:opacity-50 text-[#0D1117] text-xs font-mono font-bold uppercase"
                 >
                   {submittingReschedule ? 'Updating Slot...' : 'Confirm New Time'}

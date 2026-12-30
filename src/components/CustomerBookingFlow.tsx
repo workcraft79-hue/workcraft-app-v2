@@ -1224,16 +1224,25 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
     let cancelled = false;
     setLoadingReschedSlots(true);
     const appt = confirmedResult.appointment;
-    const params = new URLSearchParams({
-      date: reschedDate,
-      durationMins: String(appt.durationMins || totalDurationMins || 35),
-    });
-    if (selectedServiceIds.length > 0) {
-      params.set('serviceIds', selectedServiceIds.join(','));
-    }
-    fetch(
-      `/api/public/salons/${encodeURIComponent(effectiveSalonCode)}/availability?${params.toString()}`
-    )
+    const bookingToken = !confirmedResult.isDemo && confirmedResult.bookingManagementPath
+      ? confirmedResult.bookingManagementPath.split('/b/')[1]?.split('?')[0]
+      : '';
+    const availabilityUrl = bookingToken
+      ? `/api/public/bookings/${encodeURIComponent(bookingToken)}/availability?date=${encodeURIComponent(reschedDate)}`
+      : (() => {
+          const params = new URLSearchParams({
+            date: reschedDate,
+            durationMins: String(appt.durationMins || totalDurationMins || 35),
+          });
+          const savedServiceIds = Array.isArray(appt.serviceIds) && appt.serviceIds.length > 0
+            ? appt.serviceIds
+            : selectedServiceIds;
+          if (savedServiceIds.length > 0) {
+            params.set('serviceIds', savedServiceIds.join(','));
+          }
+          return `/api/public/salons/${encodeURIComponent(effectiveSalonCode)}/availability?${params.toString()}`;
+        })();
+    fetch(availabilityUrl)
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error('Failed availability'))))
       .then((data: CustomerAvailabilityResponse) => {
         if (cancelled) return;
@@ -1244,8 +1253,9 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
         if (chosen) {
           setReschedSlot(chosen.timeSlot);
           const freeBarbers = chosen.barbers.filter((b) => b.available);
-          const keepBarber = freeBarbers.find((b) => b.name === (reschedBarber || appt.barberName));
-          setReschedBarber(keepBarber?.name || freeBarbers[0]?.name || '');
+          const keepOriginal = freeBarbers.find((b) => b.name === appt.barberName);
+          const keepCurrent = freeBarbers.find((b) => b.name === reschedBarber);
+          setReschedBarber(keepOriginal?.name || keepCurrent?.name || freeBarbers[0]?.name || '');
         } else {
           setReschedSlot('');
           setReschedBarber('');
@@ -1260,7 +1270,7 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [reschedOpen, reschedDate, effectiveSalonCode]);
+  }, [reschedOpen, reschedDate, effectiveSalonCode, confirmedResult?.bookingManagementPath, confirmedResult?.isDemo]);
 
   const currentSlotObj = useMemo(() => {
     if (!availability || !selectedTimeSlot) return null;
@@ -1595,6 +1605,21 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                 appointmentDate: data.booking?.appointmentDate || reschedDate,
                 timeSlot: data.booking?.timeSlot || reschedSlot,
                 barberName: data.booking?.barberName || reschedBarber,
+                durationMins:
+                  typeof data.booking?.durationMins === 'number'
+                    ? data.booking.durationMins
+                    : prev.appointment.durationMins,
+                price:
+                  typeof data.booking?.totalPrice === 'number'
+                    ? data.booking.totalPrice
+                    : prev.appointment.price,
+                service:
+                  typeof data.booking?.service === 'string' && data.booking.service.trim()
+                    ? data.booking.service
+                    : prev.appointment.service,
+                serviceIds: Array.isArray(data.booking?.serviceIds)
+                  ? data.booking.serviceIds
+                  : prev.appointment.serviceIds,
               },
             }
           : prev
@@ -1853,6 +1878,14 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                   </div>
                 </div>
                 <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-[#8B949E]">{config.salonName}</span>
+                  {config.publicContactPhone && (
+                    <span dir="ltr" className="text-[11px] font-mono text-[#8B949E] tabular-nums">
+                      {config.publicContactPhone}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-xs text-[#8B949E]">{copy.clientNameRow}</span>
                   <span className="font-semibold text-[#F0F6FC]">
                     {confirmedResult.appointment.clientName}
@@ -1876,12 +1909,58 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                     {confirmedResult.appointment.barberName}
                   </span>
                 </div>
-                <div className="border-t border-[#30363D] pt-2 space-y-1">
+                <div className="border-t border-[#30363D] pt-2 space-y-1.5">
                   <span className="text-xs text-[#8B949E] block">{copy.servicesRow}</span>
-                  <p className="text-xs font-medium text-[#F0F6FC]">
-                    {localizedSelectedServicesText || confirmedResult.appointment.service}
-                  </p>
+                  {(() => {
+                    const savedIds = Array.isArray(confirmedResult.appointment.serviceIds)
+                      ? confirmedResult.appointment.serviceIds
+                      : [];
+                    const savedMatched = savedIds
+                      .map((id) => config.services.find((s) => s.id === id || s.name === id))
+                      .filter((s): s is NonNullable<typeof s> => Boolean(s));
+                    const lines =
+                      savedMatched.length > 0
+                        ? savedMatched.map((s) => ({
+                            label: s.translations?.[activeLang] || s.name,
+                            price: s.price,
+                            durationMins: s.durationMins,
+                          }))
+                        : confirmedResult.appointment.service
+                            .split(/\s*\+\s*/)
+                            .map((n) => n.trim())
+                            .filter(Boolean)
+                            .map((name) => {
+                              const found = config.services.find(
+                                (s) => s.name.toLowerCase() === name.toLowerCase()
+                              );
+                              return {
+                                label: found?.translations?.[activeLang] || name,
+                                price: found?.price,
+                                durationMins: found?.durationMins,
+                              };
+                            });
+                    return (
+                      <ul className="space-y-1 rounded-xl border border-[#30363D]/70 bg-[#0D1117]/60 px-3 py-2">
+                        {lines.map((line, idx) => (
+                          <li
+                            key={`${line.label}-${idx}`}
+                            className="flex flex-wrap items-center justify-between gap-2 text-xs"
+                          >
+                            <span className="font-medium text-[#F0F6FC]">{line.label}</span>
+                            {(typeof line.durationMins === 'number' || typeof line.price === 'number') && (
+                              <span dir="ltr" className="font-mono text-[11px] text-[#8B949E] tabular-nums">
+                                {typeof line.durationMins === 'number' ? `${line.durationMins} ${copy.minShort}` : ''}
+                                {typeof line.durationMins === 'number' && typeof line.price === 'number' ? ' · ' : ''}
+                                {typeof line.price === 'number' ? `${config.currencySymbol}${line.price.toLocaleString()}` : ''}
+                              </span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    );
+                  })()}
                 </div>
+
                 {confirmedResult.appliedDeal && (
                   <div className="rounded-xl bg-[#0D1117] border border-[#30363D] px-3 py-2 text-xs flex items-center justify-between">
                     <span className="text-[#3FB950] font-semibold">
@@ -1939,26 +2018,28 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                   {/* Full Live Availability Reschedule Picker (Date + Time Slots + Available Barbers) */}
                   {reschedOpen && (
                     <div className="rounded-2xl border border-[#06B6D4]/60 bg-[#0D1117] p-4 space-y-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-mono font-bold text-[#06B6D4]">
-                          {copy.selectDate}
-                        </span>
-                        <button
-                          type="button"
-                          aria-label="Close reschedule"
-                          title="Close reschedule"
-                          onClick={() => setReschedOpen(false)}
-                          className="size-10 shrink-0 rounded-lg border border-[#30363D] bg-[#161B22] text-[#C9D1D9] hover:border-[#06B6D4] hover:text-[#06B6D4] grid place-items-center"
-                        >
-                          <X className="size-4" />
-                        </button>
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-mono font-bold text-[#06B6D4]">
+                            {copy.selectDate}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label="Close reschedule"
+                            title="Close reschedule"
+                            onClick={() => setReschedOpen(false)}
+                            className="size-9 shrink-0 rounded-lg border border-[#30363D] bg-[#161B22] text-[#C9D1D9] hover:border-[#06B6D4] hover:text-[#06B6D4] grid place-items-center"
+                          >
+                            <X className="size-4" />
+                          </button>
+                        </div>
                         <input
                           type="date"
                           dir="ltr"
                           min={config.todayDate}
                           value={reschedDate}
                           onChange={(e) => setReschedDate(e.target.value)}
-                          className="min-h-[38px] rounded-lg border border-[#30363D] bg-[#161B22] px-2.5 text-xs font-mono text-[#F0F6FC]"
+                          className="w-full min-h-[42px] rounded-lg border border-[#30363D] bg-[#161B22] px-3 text-xs font-mono text-[#F0F6FC]"
                         />
                       </div>
 
@@ -2014,6 +2095,26 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                             <span className="text-[11px] font-mono text-[#8B949E] block">
                               {copy.selectBarber}
                             </span>
+                            {reschedCurrentSlotObj &&
+                              confirmedResult.appointment.barberName &&
+                              (() => {
+                                const orig = reschedCurrentSlotObj.barbers.find(
+                                  (b) => b.name === confirmedResult.appointment?.barberName
+                                );
+                                if (!orig || orig.available) return null;
+                                return (
+                                  <p className="text-[11px] text-[#D29922]">
+                                    {confirmedResult.appointment.barberName}:{' '}
+                                    {copy.unavailableLabel ||
+                                      (activeLang === 'ur'
+                                        ? 'دستیاب نہیں'
+                                        : activeLang === 'ar'
+                                        ? 'غير متاح'
+                                        : 'Unavailable')}
+                                    {orig.reason ? ` (${orig.reason})` : ''}
+                                  </p>
+                                );
+                              })()}
                             {reschedFreeBarbers.length === 0 ? (
                               <p className="text-xs text-[#FCA5A5]">{copy.noBarberAtSlot}</p>
                             ) : (
@@ -2182,15 +2283,29 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                 >
                   {copy.bookAnotherBtn}
                 </button>
-                {onClose && (
-                  <button
-                    type="button"
-                    onClick={onClose}
-                    className="flex-1 min-h-[48px] rounded-xl bg-[#06B6D4] hover:bg-[#0891B2] text-[#0D1117] text-xs font-bold uppercase tracking-wide transition"
-                  >
-                    {copy.doneBtn}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onClose) {
+                      onClose();
+                      return;
+                    }
+                    idempotencyKeyRef.current = makeIdempotencyKey();
+                    onConfirmationCleared?.();
+                    setConfirmedResult(null);
+                    setIsCanceledInFlow(false);
+                    setReschedOpen(false);
+                    setConfirmCancelOpen(false);
+                    setConfirmationActionBanner(null);
+                    setServicesCollapsed(false);
+                    setDateCollapsed(false);
+                    setTimeCollapsed(false);
+                    setAvailabilityReloadTick((t) => t + 1);
+                  }}
+                  className="flex-1 min-h-[48px] rounded-xl bg-[#06B6D4] hover:bg-[#0891B2] text-[#0D1117] text-xs font-bold uppercase tracking-wide transition"
+                >
+                  {copy.doneBtn}
+                </button>
               </div>
             </div>
           );
@@ -2834,6 +2949,10 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
           : activeLang === 'ar'
             ? 'غير متاح'
             : 'Unavailable'));
+                        const leaveWindowMatch = onLeave
+                          ? (barber.reason || '').match(/\(([^)]*(?:AM|PM)[^)]*)\)/i)
+                          : null;
+                        const leaveWindow = leaveWindowMatch ? leaveWindowMatch[1].trim() : '';
                         return (
                           <button
                             key={barber.name}
@@ -2850,8 +2969,13 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                             }`}
                           >
                             <span className="text-xs font-semibold truncate">{barber.name}</span>
-                            <span className={`text-[10px] font-mono font-bold shrink-0 ${barber.available?'text-[#3FB950]':onLeave?'text-[#D29922]':'text-[#8B949E]'}`}>
-                              {status}
+                            <span className={`text-[10px] font-mono font-bold shrink-0 text-right ${barber.available?'text-[#3FB950]':onLeave?'text-[#D29922]':'text-[#8B949E]'}`}>
+                              <span className="block">{status}</span>
+                              {leaveWindow && (
+                                <span dir="ltr" className="block text-[9px] font-normal text-[#D29922]/90">
+                                  {leaveWindow}
+                                </span>
+                              )}
                             </span>
                           </button>
                         );

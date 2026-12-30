@@ -3111,9 +3111,10 @@ app.get(
               ? { from: req.body.rename.from, to: req.body.rename.to }
               : undefined,
         });
+        const stylists = await listActiveSalonStylistRecordsInPostgres(salonId, actor);
         // Update the non-authoritative in-memory mirror only after PostgreSQL commits.
         const state = syncSalonBarbers(salonId, cleanedBarbers);
-        return res.json(state);
+        return res.json({ ...state, stylists });
       } catch (err) {
         if (err instanceof PgContextError) {
           return res.status(403).json({ error: err.message });

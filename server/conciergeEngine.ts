@@ -159,9 +159,15 @@ function parseTimeSlotToMinutes(slot: string): number {
   let hour = parseInt(m[1], 10);
   const mins = m[2] ? parseInt(m[2], 10) : 0;
   const meridiem = (m[3] || '').toUpperCase();
-  if (meridiem === 'PM' && hour < 12) hour += 12;
-  else if (meridiem === 'AM' && hour === 12) hour = 0;
-  else if (!meridiem && hour >= 1 && hour <= 10) hour += 12;
+  if (mins < 0 || mins >= 60) return -1;
+  if (meridiem) {
+    if (hour < 1 || hour > 12) return -1;
+    if (meridiem === 'PM' && hour < 12) hour += 12;
+    else if (meridiem === 'AM' && hour === 12) hour = 0;
+  } else {
+    if (hour < 0 || hour > 24 || (hour === 24 && mins > 0)) return -1;
+    if (hour >= 1 && hour <= 10) hour += 12;
+  }
   return hour * 60 + mins;
 }
 
@@ -1850,6 +1856,71 @@ export async function removeChairLock(
   return getSalonConciergeState(salonId);
 }
 
+function getLeaveWindowForDate(
+  lv: StylistLeaveRecord,
+  targetDateStr: string
+): { start: number; end: number; fullDayForDate: boolean; windowLabel?: string } | null {
+  const leaveStartDate = lv.startDate || lv.date;
+  const leaveEndDate = lv.endDate || lv.date;
+  if (targetDateStr < leaveStartDate || targetDateStr > leaveEndDate) {
+    return null;
+  }
+  const isFullDay = lv.fullDay !== false && !lv.startTime && !lv.endTime;
+  if (isFullDay) {
+    return { start: 0, end: 1440, fullDayForDate: true };
+  }
+  const lvStart = lv.startTime ? parseTimeSlotToMinutes(lv.startTime) : 0;
+  const lvEnd = lv.endTime ? parseTimeSlotToMinutes(lv.endTime) : 1440;
+  if (lvStart < 0 || lvEnd < 0) return null;
+
+  const startLabel = lv.startTime || formatMinutesToTimeSlot(lvStart);
+  const endLabel = lv.endTime || formatMinutesToTimeSlot(lvEnd);
+
+  if (leaveStartDate === leaveEndDate) {
+    if (lvEnd <= lvStart) return null;
+    return {
+      start: lvStart,
+      end: lvEnd,
+      fullDayForDate: lvStart === 0 && lvEnd >= 1440,
+      windowLabel: `${startLabel}–${endLabel}`,
+    };
+  }
+  if (targetDateStr === leaveStartDate) {
+    return {
+      start: lvStart,
+      end: 1440,
+      fullDayForDate: lvStart === 0,
+      windowLabel: `${startLabel}–11:59 PM`,
+    };
+  }
+  if (targetDateStr === leaveEndDate) {
+    if (lvEnd <= 0) return null;
+    return {
+      start: 0,
+      end: lvEnd,
+      fullDayForDate: lvEnd >= 1440,
+      windowLabel: `12:00 AM–${endLabel}`,
+    };
+  }
+  return { start: 0, end: 1440, fullDayForDate: true };
+}
+
+function formatStylistLeaveReason(
+  lv: StylistLeaveRecord,
+  windowInfo: { fullDayForDate: boolean; windowLabel?: string }
+): string {
+  const customReason =
+    lv.reason && lv.reason.trim() && lv.reason.trim().toLowerCase() !== 'scheduled off / leave'
+      ? lv.reason.trim()
+      : '';
+  if (windowInfo.fullDayForDate || !windowInfo.windowLabel) {
+    return customReason ? `Stylist on Leave: ${customReason}` : 'Stylist on Leave';
+  }
+  return customReason
+    ? `Stylist on Leave: ${customReason} (${windowInfo.windowLabel})`
+    : `On Leave (${windowInfo.windowLabel})`;
+}
+
 function isBarberBusyAtWindow(
   salonId: string,
   barberName: string,
@@ -1857,7 +1928,8 @@ function isBarberBusyAtWindow(
   durationMins = 35,
   targetDateStr?: string,
   demoBusyBarber?: string,
-  demoBusyTimeSlot?: string
+  demoBusyTimeSlot?: string,
+  excludeBookingId?: string
 ): { busy: boolean; busyUntilMinutes: number; reason?: string } {
   const store = ensureStoreLoaded();
   const settings = ensureSalonExists(salonId);
@@ -1905,31 +1977,31 @@ function isBarberBusyAtWindow(
 
   for (const lv of store.stylistLeaves || []) {
     if (lv.salonId !== salonId) continue;
-    const leaveStartDate=lv.startDate||lv.date,leaveEndDate=lv.endDate||lv.date;
-    if(resolvedTargetDate<leaveStartDate||resolvedTargetDate>leaveEndDate)continue;
     const normLeaveStylist = lv.stylistName.toLowerCase();
-    if (sameStylist(normLeaveStylist, normTarget)) {
-      if (lv.fullDay !== false && !lv.startTime && !lv.endTime) {
-        return {
-          busy: true,
-          busyUntilMinutes: 1440,
-          reason: lv.reason ? `Stylist on Leave: ${lv.reason}` : 'Stylist on Leave',
-        };
-      }
-      const lvStart = lv.startTime ? parseTimeSlotToMinutes(lv.startTime) : 0;
-      const lvEnd = lv.endTime ? parseTimeSlotToMinutes(lv.endTime) : 1440;
-      if (lvStart >= 0 && lvEnd > lvStart && startMinutes < lvEnd && endMinutes > lvStart) {
-        return {
-          busy: true,
-          busyUntilMinutes: lvEnd,
-          reason: lv.reason ? `Stylist on Leave: ${lv.reason}` : `On Leave (${lv.startTime}–${lv.endTime})`,
-        };
-      }
+    if (!sameStylist(normLeaveStylist, normTarget)) continue;
+    const windowInfo = getLeaveWindowForDate(lv, resolvedTargetDate);
+    if (!windowInfo) continue;
+    if (windowInfo.fullDayForDate) {
+      return {
+        busy: true,
+        busyUntilMinutes: 1440,
+        reason: formatStylistLeaveReason(lv, windowInfo),
+      };
+    }
+    if (startMinutes < windowInfo.end && endMinutes > windowInfo.start) {
+      return {
+        busy: true,
+        busyUntilMinutes: windowInfo.end,
+        reason: formatStylistLeaveReason(lv, windowInfo),
+      };
     }
   }
 
   for (const appt of store.appointments) {
     if (appt.salonId !== salonId || appt.status === 'COMPLETED' || appt.status === 'CANCELED' || appt.canceled) {
+      continue;
+    }
+    if (excludeBookingId && appt.id === excludeBookingId) {
       continue;
     }
     const apptDateStr =
@@ -2619,12 +2691,19 @@ export async function addStylistLeave(
   const cleanEndTime = input.endTime ? sanitizePlainText(input.endTime, 20) : undefined;
   const cleanReason = input.reason ? sanitizePlainText(input.reason, 120) : 'Scheduled Off / Leave';
 
+  const startMin = fullDay ? 0 : parseTimeSlotToMinutes(cleanStartTime || '');
+  const endMin = fullDay ? 1440 : parseTimeSlotToMinutes(cleanEndTime || '');
+  const isSameDay = cleanEndDate === cleanDate;
+  if (
+    startMin < 0 ||
+    endMin < 0 ||
+    (isSameDay && endMin <= startMin) ||
+    (!fullDay && !isSameDay && cleanEndDate < cleanDate)
+  ) {
+    throw new Error('Leave start and end times are not valid.');
+  }
+
   const pgBlock = await syncPiece3Postgres(salonId, actor, async (ctx) => {
-    const startMin = fullDay ? 0 : parseTimeSlotToMinutes(cleanStartTime || '');
-    const endMin = fullDay ? 1440 : parseTimeSlotToMinutes(cleanEndTime || '');
-    if (startMin < 0 || endMin <= startMin) {
-      throw new Error('Leave start and end times are not valid.');
-    }
     const stylistId = await findStylistIdByNameInPostgres(ctx, salonId, cleanStylist);
     if (!stylistId) {
       throw new BookingLifecycleError(
@@ -3128,6 +3207,14 @@ function mapPgBookingToManagementPayload(rec: PgBookingRecord): BookingManagemen
     maskedPhone: maskPhoneNumber(rec.clientPhone),
     service,
     serviceIds,
+    services: rec.servicesSnapshot
+      .filter((s) => Boolean(s && s.name))
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        price: typeof s.price === 'number' ? s.price : undefined,
+        durationMins: typeof s.durationMins === 'number' ? s.durationMins : undefined,
+      })),
     barberName: rec.stylistName,
     appointmentDate,
     timeSlot,
@@ -5410,6 +5497,19 @@ function mergeOperatingHours(
   };
 }
 
+function resolveCloseMinutes(
+  rawClose: number,
+  openMins: number,
+  fallbackCloseMins: number
+): number {
+  if (rawClose < 0) return fallbackCloseMins;
+  // Midnight close ("12:00 AM" / "00:00") means end of day (24:00 = 1440), not 00:00.
+  if (rawClose === 0) return 1440;
+  // Past-midnight close (e.g. "12:30 AM" = 30 when opening is "11:00 AM" = 660) rolls over into next day.
+  if (rawClose <= openMins) return rawClose + 1440;
+  return rawClose;
+}
+
 function getScheduleForDate(
   hours: SalonOperatingHours,
   dateStr: string
@@ -5451,7 +5551,7 @@ function getScheduleForDate(
     const rawOpen = parseTimeSlotToMinutes(hours.fridayOpen || '');
     const rawClose = parseTimeSlotToMinutes(hours.fridayClose || '');
     const openMins = rawOpen >= 0 ? rawOpen : 660;
-    const closeMins = rawClose > 0 ? rawClose : 1380;
+    const closeMins = resolveCloseMinutes(rawClose, openMins, 1380);
     const bStart = parseTimeSlotToMinutes(hours.fridayBreakStart || '');
     const bEnd = parseTimeSlotToMinutes(hours.fridayBreakEnd || '');
     return {
@@ -5481,7 +5581,7 @@ function getScheduleForDate(
     const rawOpen = parseTimeSlotToMinutes(hours.satSunOpen || '');
     const rawClose = parseTimeSlotToMinutes(hours.satSunClose || '');
     const openMins = rawOpen >= 0 ? rawOpen : 630;
-    const closeMins = rawClose > 0 ? rawClose : 1380;
+    const closeMins = resolveCloseMinutes(rawClose, openMins, 1380);
     return {
       isOpen: closeMins > openMins,
       dayName,
@@ -5502,7 +5602,7 @@ function getScheduleForDate(
   const rawOpen = parseTimeSlotToMinutes(hours.monThuOpen || '');
   const rawClose = parseTimeSlotToMinutes(hours.monThuClose || '');
   const openMins = rawOpen >= 0 ? rawOpen : 660;
-  const closeMins = rawClose > 0 ? rawClose : 1320;
+  const closeMins = resolveCloseMinutes(rawClose, openMins, 1320);
   return {
     isOpen: closeMins > openMins,
     dayName,
@@ -6337,7 +6437,8 @@ function evaluateAvailabilityFromSnapshot(input: {
           durationMins,
           cleanDate,
           input.demoBusyBarber,
-          input.demoBusyTimeSlot
+          input.demoBusyTimeSlot,
+          input.excludeBookingId
         );
         return {
           name: barberName,
@@ -6389,24 +6490,22 @@ function evaluateAvailabilityFromSnapshot(input: {
       }
 
       for (const lv of store.stylistLeaves || []) {
-        const leaveStartDate = lv.startDate || lv.date;
-        const leaveEndDate = lv.endDate || lv.date;
-        if (lv.salonId !== input.salonId || cleanDate < leaveStartDate || cleanDate > leaveEndDate) continue;
+        if (lv.salonId !== input.salonId) continue;
         if (!doesBarberNameMatch(lv.stylistName, barberName)) continue;
-        if (lv.fullDay !== false && !lv.startTime && !lv.endTime) {
+        const windowInfo = getLeaveWindowForDate(lv, cleanDate);
+        if (!windowInfo) continue;
+        if (windowInfo.fullDayForDate) {
           return {
             name: barberName,
             available: false,
-            reason: lv.reason ? `Stylist on Leave: ${lv.reason}` : 'Stylist on Leave',
+            reason: formatStylistLeaveReason(lv, windowInfo),
           };
         }
-        const lvStart = lv.startTime ? parseTimeSlotToMinutes(lv.startTime) : 0;
-        const lvEnd = lv.endTime ? parseTimeSlotToMinutes(lv.endTime) : 1440;
-        if (lvStart >= 0 && lvEnd > lvStart && start < lvEnd && end > lvStart) {
+        if (start < windowInfo.end && end > windowInfo.start) {
           return {
             name: barberName,
             available: false,
-            reason: lv.reason ? `Stylist on Leave: ${lv.reason}` : `On Leave (${lv.startTime}–${lv.endTime})`,
+            reason: formatStylistLeaveReason(lv, windowInfo),
           };
         }
       }
@@ -7158,6 +7257,25 @@ export async function getBookingByAccessToken(
     maskedPhone: maskPhoneNumber(appt.clientPhone),
     service: appt.service,
     serviceIds: Array.isArray(appt.serviceIds) ? appt.serviceIds : [],
+    services: (() => {
+      const configured = settings.enabledServices || [];
+      const ids = Array.isArray(appt.serviceIds) ? appt.serviceIds : [];
+      const matched = ids
+        .map((id) => configured.find((s) => s.id === id || s.name === id))
+        .filter((s): s is NonNullable<typeof s> => Boolean(s))
+        .map((s) => ({
+          id: s.id,
+          name: s.name,
+          price: typeof s.price === 'number' ? s.price : undefined,
+          durationMins: typeof s.durationMins === 'number' ? s.durationMins : undefined,
+        }));
+      if (matched.length > 0) return matched;
+      return appt.service
+        .split(/\s*\+\s*/)
+        .map((n) => n.trim())
+        .filter(Boolean)
+        .map((name) => ({ name }));
+    })(),
     barberName: appt.barberName,
     appointmentDate:
       appt.appointmentDate ||
@@ -7349,16 +7467,14 @@ export async function rescheduleBookingByAccessToken(
   const settings = ensureSalonExists(tokenRec.salonId);
   const targetBarber = requestedBarber || appt.barberName;
 
-  const prevStatus = appt.status;
-  appt.status = 'CANCELED';
   const avail = evaluateAvailabilityFromSnapshot({
     salonId: tokenRec.salonId,
     date: cleanDate,
     exactDurationMins: appt.durationMins || 35,
     serviceIds: appt.serviceIds,
+    excludeBookingId: appt.id,
     snapshot: null,
   });
-  appt.status = prevStatus;
 
   if (!avail.isOpen) {
     return { statusCode: 409, ok: false, error: avail.closedReason || 'Salon is closed on that date.' };

@@ -1024,6 +1024,29 @@ export async function syncSalonStylistsInPostgres(
       );
     }
 
+    const existingChairRes = await client.query<{ chair_label: string }>(
+      `SELECT chair_label FROM stylists WHERE salon_id = $1 AND active = TRUE`,
+      [salonId]
+    );
+    const usedChairLabels = new Set(
+      existingChairRes.rows
+        .map((r) => String(r.chair_label || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    for (const val of Object.values(options.chairAssignments || {})) {
+      const cleanedLabel = String(val || '').trim().toLowerCase();
+      if (cleanedLabel) usedChairLabels.add(cleanedLabel);
+    }
+    const nextDefaultChairLabel = (): string => {
+      let n = 1;
+      while (usedChairLabels.has(`chair ${n}`)) {
+        n += 1;
+      }
+      const label = `Chair ${n}`;
+      usedChairLabels.add(label.toLowerCase());
+      return label;
+    };
+
     for (const name of cleaned) {
       const chairLabel = String(options.chairAssignments?.[name] || '').trim();
       const existing = await client.query<{ id: string }>(
@@ -1042,10 +1065,11 @@ export async function syncSalonStylistsInPostgres(
           [salonId, existing.rows[0].id, name, chairLabel]
         );
       } else {
+        const assignedLabel = chairLabel || nextDefaultChairLabel();
         await client.query(
           `INSERT INTO stylists (salon_id, name, chair_label, active)
-           VALUES ($1, $2, COALESCE(NULLIF($3, ''), 'Chair 1'), TRUE)`,
-          [salonId, name, chairLabel]
+           VALUES ($1, $2, $3, TRUE)`,
+          [salonId, name, assignedLabel]
         );
       }
     }
@@ -2134,7 +2158,7 @@ export async function rescheduleBookingByAccessTokenInPostgres(params: {
           salonId,
           currentBooking.id,
           `Rescheduled: ${currentBooking.clientName}`,
-          `${currentBooking.clientName} rescheduled to ${newSummary}.`,
+          `${currentBooking.clientName} rescheduled from ${oldSummary} to ${newSummary}.`,
         ]
       );
 

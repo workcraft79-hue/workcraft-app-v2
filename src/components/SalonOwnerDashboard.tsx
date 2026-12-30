@@ -4258,13 +4258,32 @@ setBarberChairs(restoredChairs);
       const confirmedBarbers = Array.isArray(payload?.barbers)
         ? payload.barbers.filter((name: unknown): name is string => typeof name === 'string')
         : nextBarbers;
+      const confirmedChairs: Record<string, string> = { ...nextChairs };
+      if (Array.isArray(payload?.stylists)) {
+        const nextServerChairs: Record<string, string> = {};
+        for (const stylist of payload.stylists) {
+          if (!stylist || typeof stylist.name !== 'string' || !stylist.name.trim()) continue;
+          const name = stylist.name.trim();
+          const serverChair =
+            typeof stylist.chairLabel === 'string' ? stylist.chairLabel.trim() : '';
+          if (serverChair) {
+            nextServerChairs[name] = serverChair;
+          }
+        }
+        if (Object.keys(nextServerChairs).length > 0) {
+          for (const key of Object.keys(confirmedChairs)) {
+            delete confirmedChairs[key];
+          }
+          Object.assign(confirmedChairs, nextServerChairs);
+        }
+      }
       setBarbersList(confirmedBarbers);
-      setBarberChairs(nextChairs);
+      setBarberChairs(confirmedChairs);
       setConciergeState(payload as SalonConciergeStateResponse);
       try {
         localStorage.setItem(
           `wcl_salon_barber_chairs:${currentSalon.id}`,
-          JSON.stringify(nextChairs)
+          JSON.stringify(confirmedChairs)
         );
       } catch {}
       return true;
@@ -5112,10 +5131,51 @@ const timeLabel = `${getLocalPart('hour')}:${getLocalPart('minute')} ${getLocalP
   }, [currentSalon.id, performancePeriod]);
 
 
+  const parseLeaveTimeToMinutes = (raw: string): number => {
+    const m = raw.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+    if (!m) return -1;
+    let h = parseInt(m[1], 10);
+    const min = parseInt(m[2], 10);
+    const p = m[3].toUpperCase();
+    if (h < 1 || h > 12 || min < 0 || min >= 60) return -1;
+    if (p === 'PM' && h < 12) h += 12;
+    if (p === 'AM' && h === 12) h = 0;
+    return h * 60 + min;
+  };
+
   const handleAddStylistLeave = async (e: React.FormEvent) => {
     e.preventDefault();
     const targetStylist = leaveStylistName || barbersList[0];
+    const resolvedEndDate = leaveEndDate || leaveDate;
     if (!targetStylist || !leaveDate) return;
+    if (resolvedEndDate < leaveDate) {
+      setMaintToast(
+        localizedOwnerText(
+          ownerLang,
+          'End date cannot be earlier than start date.',
+          'آخری تاریخ شروع کی تاریخ سے پہلے نہیں ہو سکتی۔',
+          'لا يمكن أن يكون تاريخ الانتهاء قبل تاريخ البدء.'
+        )
+      );
+      setTimeout(() => setMaintToast(null), 4000);
+      return;
+    }
+    if (!leaveFullDay) {
+      const startMins = parseLeaveTimeToMinutes(leaveStartTime);
+      const endMins = parseLeaveTimeToMinutes(leaveEndTime);
+      if (startMins < 0 || endMins < 0 || (resolvedEndDate === leaveDate && endMins <= startMins)) {
+        setMaintToast(
+          localizedOwnerText(
+            ownerLang,
+            'For same-day short leave, end time must be after start time. Choose the next day as End date for overnight leave.',
+            'اسی دن کی مختصر چھٹی کے لیے ختم ہونے کا وقت شروع کے وقت کے بعد ہونا چاہیے۔ رات بھر کی چھٹی کے لیے اگلی تاریخ منتخب کریں۔',
+            'للإجازة القصيرة في نفس اليوم، يجب أن يكون وقت الانتهاء بعد وقت البداية. اختر اليوم التالي كتاريخ انتهاء للإجازة الليلية.'
+          )
+        );
+        setTimeout(() => setMaintToast(null), 5000);
+        return;
+      }
+    }
     setSavingLeave(true);
 
     try {
@@ -5129,7 +5189,7 @@ const timeLabel = `${getLocalPart('hour')}:${getLocalPart('minute')} ${getLocalP
             stylistName: targetStylist,
             date: leaveDate,
             startDate: leaveDate,
-            endDate: leaveEndDate || leaveDate,
+            endDate: resolvedEndDate,
             fullDay: leaveFullDay,
             startTime: leaveFullDay ? undefined : leaveStartTime,
             endTime: leaveFullDay ? undefined : leaveEndTime,
@@ -5142,14 +5202,36 @@ const timeLabel = `${getLocalPart('hour')}:${getLocalPart('minute')} ${getLocalP
       if (res.ok && data.state) {
         setConciergeState(data.state);
         setLeaveReason('');
-        setMaintToast(`✓ Leave saved for ${targetStylist} on ${leaveDate}.`);
+        setMaintToast(
+          localizedOwnerText(
+            ownerLang,
+            `✓ Leave saved for ${targetStylist} (${leaveDate === resolvedEndDate ? leaveDate : `${leaveDate} – ${resolvedEndDate}`}).`,
+            `✓ ${targetStylist} کی چھٹی محفوظ ہو گئی (${leaveDate === resolvedEndDate ? leaveDate : `${leaveDate} – ${resolvedEndDate}`})۔`,
+            `✓ تم حفظ إجازة ${targetStylist} (${leaveDate === resolvedEndDate ? leaveDate : `${leaveDate} – ${resolvedEndDate}`}).`
+          )
+        );
         setTimeout(() => setMaintToast(null), 4000);
       } else {
-        setMaintToast(data.error || 'Could not save stylist leave.');
+        setMaintToast(
+          data.error ||
+            localizedOwnerText(
+              ownerLang,
+              'Could not save stylist leave.',
+              'اسٹائلسٹ کی چھٹی محفوظ نہیں ہو سکی۔',
+              'تعذر حفظ إجازة مصفف الشعر.'
+            )
+        );
         setTimeout(() => setMaintToast(null), 4000);
       }
     } catch {
-      setMaintToast('Could not save stylist leave.');
+      setMaintToast(
+        localizedOwnerText(
+          ownerLang,
+          'Could not save stylist leave.',
+          'اسٹائلسٹ کی چھٹی محفوظ نہیں ہو سکی۔',
+          'تعذر حفظ إجازة مصفف الشعر.'
+        )
+      );
       setTimeout(() => setMaintToast(null), 4000);
     } finally {
       setSavingLeave(false);
@@ -5165,11 +5247,25 @@ const timeLabel = `${getLocalPart('hour')}:${getLocalPart('minute')} ${getLocalP
       const data = await res.json();
       if (res.ok && data.state) {
         setConciergeState(data.state);
-        setMaintToast('✓ Stylist leave removed.');
+        setMaintToast(
+          localizedOwnerText(
+            ownerLang,
+            '✓ Stylist leave removed.',
+            '✓ اسٹائلسٹ کی چھٹی ہٹا دی گئی۔',
+            '✓ تمت إزالة إجازة مصفف الشعر.'
+          )
+        );
         setTimeout(() => setMaintToast(null), 3500);
       }
     } catch {
-      setMaintToast('Could not remove stylist leave.');
+      setMaintToast(
+        localizedOwnerText(
+          ownerLang,
+          'Could not remove stylist leave.',
+          'اسٹائلسٹ کی چھٹی ہٹائی نہیں جا سکی۔',
+          'تعذر إزالة إجازة مصفف الشعر.'
+        )
+      );
     }
   };
 
@@ -8783,19 +8879,19 @@ const sortedBookings = bookings
 </label>
 
                                     {!leaveFullDay && (
-  <div className="grid grid-cols-2 gap-2">
+  <div className="sm:col-span-2 lg:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
     <div className="space-y-1">
       <span className="text-[10px] font-mono text-[#8B949E]">
         {localizedOwnerText(ownerLang, 'Start Time', 'شروع کا وقت', 'وقت البداية')}
       </span>
-      <div className="grid grid-cols-3 gap-1">
+      <div className="grid grid-cols-3 gap-1.5">
         <select
           value={startHour}
           onChange={(e) =>
             updateLeaveTimePart(leaveStartTime, setLeaveStartTime, 'hour', e.target.value)
           }
           aria-label={localizedOwnerText(ownerLang, 'Start hour', 'شروع کا گھنٹہ', 'ساعة البداية')}
-          className="min-w-0 w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-1 text-xs font-mono text-[#F0F6FC]"
+          className="min-w-0 w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-2 text-xs font-mono text-[#F0F6FC]"
         >
           {Array.from({ length: 12 }, (_, i) => {
             const hour = String(i + 1).padStart(2, '0');
@@ -8808,7 +8904,7 @@ const sortedBookings = bookings
             updateLeaveTimePart(leaveStartTime, setLeaveStartTime, 'minute', e.target.value)
           }
           aria-label={localizedOwnerText(ownerLang, 'Start minute', 'شروع کے منٹ', 'دقائق البداية')}
-          className="min-w-0 w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-1 text-xs font-mono text-[#F0F6FC]"
+          className="min-w-0 w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-2 text-xs font-mono text-[#F0F6FC]"
         >
           {Array.from({ length: 60 }, (_, i) => {
             const minute = String(i).padStart(2, '0');
@@ -8821,10 +8917,10 @@ const sortedBookings = bookings
             updateLeaveTimePart(leaveStartTime, setLeaveStartTime, 'period', e.target.value)
           }
           aria-label={localizedOwnerText(ownerLang, 'Start AM or PM', 'شروع صبح یا شام', 'صباحاً أو مساءً للبداية')}
-          className="min-w-0 w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-1 text-xs font-mono text-[#F0F6FC]"
+          className="min-w-0 w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-2 text-xs font-mono text-[#F0F6FC]"
         >
-          <option value="AM">AM</option>
-          <option value="PM">PM</option>
+          <option value="AM">{localizedOwnerText(ownerLang, 'AM', 'صبح', 'ص')}</option>
+          <option value="PM">{localizedOwnerText(ownerLang, 'PM', 'شام', 'م')}</option>
         </select>
       </div>
     </div>
@@ -8833,14 +8929,14 @@ const sortedBookings = bookings
       <span className="text-[10px] font-mono text-[#8B949E]">
         {localizedOwnerText(ownerLang, 'End Time', 'چھٹی ختم ہونے کا وقت', 'وقت النهاية')}
       </span>
-      <div className="grid grid-cols-3 gap-1">
+      <div className="grid grid-cols-3 gap-1.5">
         <select
           value={endHour}
           onChange={(e) =>
             updateLeaveTimePart(leaveEndTime, setLeaveEndTime, 'hour', e.target.value)
           }
           aria-label={localizedOwnerText(ownerLang, 'End hour', 'اختتام کا گھنٹہ', 'ساعة النهاية')}
-          className="min-w-0 w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-1 text-xs font-mono text-[#F0F6FC]"
+          className="min-w-0 w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-2 text-xs font-mono text-[#F0F6FC]"
         >
           {Array.from({ length: 12 }, (_, i) => {
             const hour = String(i + 1).padStart(2, '0');
@@ -8853,7 +8949,7 @@ const sortedBookings = bookings
             updateLeaveTimePart(leaveEndTime, setLeaveEndTime, 'minute', e.target.value)
           }
           aria-label={localizedOwnerText(ownerLang, 'End minute', 'اختتام کے منٹ', 'دقائق النهاية')}
-          className="min-w-0 w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-1 text-xs font-mono text-[#F0F6FC]"
+          className="min-w-0 w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-2 text-xs font-mono text-[#F0F6FC]"
         >
           {Array.from({ length: 60 }, (_, i) => {
             const minute = String(i).padStart(2, '0');
@@ -8866,13 +8962,44 @@ const sortedBookings = bookings
             updateLeaveTimePart(leaveEndTime, setLeaveEndTime, 'period', e.target.value)
           }
           aria-label={localizedOwnerText(ownerLang, 'End AM or PM', 'اختتام صبح یا شام', 'صباحاً أو مساءً للنهاية')}
-          className="min-w-0 w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-1 text-xs font-mono text-[#F0F6FC]"
+          className="min-w-0 w-full min-h-[44px] rounded-xl border border-[#30363D] bg-[#0D1117] px-2 text-xs font-mono text-[#F0F6FC]"
         >
-          <option value="AM">AM</option>
-          <option value="PM">PM</option>
+          <option value="AM">{localizedOwnerText(ownerLang, 'AM', 'صبح', 'ص')}</option>
+          <option value="PM">{localizedOwnerText(ownerLang, 'PM', 'شام', 'م')}</option>
         </select>
       </div>
     </div>
+
+    {(() => {
+      const sMin = parseLeaveTimeToMinutes(leaveStartTime);
+      const eMin = parseLeaveTimeToMinutes(leaveEndTime);
+      const multiDay = Boolean(leaveEndDate && leaveDate && leaveEndDate > leaveDate);
+      if (multiDay) {
+        return (
+          <p className="sm:col-span-2 text-[11px] font-mono text-[#06B6D4]">
+            {localizedOwnerText(
+              ownerLang,
+              'Overnight / multi-day leave: stylist is marked unavailable from start time on the first day through end time on the final day.',
+              'رات بھر / متعدد دنوں کی چھٹی: پہلے دن شروع کے وقت سے آخری دن ختم ہونے کے وقت تک اسٹائلسٹ دستیاب نہیں ہوگا۔',
+              'إجازة ليلية / متعددة الأيام: سيكون المصفف غير متاح من وقت البداية في اليوم الأول حتى وقت النهاية في اليوم الأخير.'
+            )}
+          </p>
+        );
+      }
+      if (sMin >= 0 && eMin >= 0 && eMin <= sMin) {
+        return (
+          <p className="sm:col-span-2 text-[11px] font-mono text-[#F87171]">
+            {localizedOwnerText(
+              ownerLang,
+              'End time must be after start time for same-day leave, or set End date to the next day for overnight leave.',
+              'اسی دن کی چھٹی کے لیے اختتامی وقت شروع کے وقت کے بعد ہونا چاہیے، یا رات بھر کی چھٹی کے لیے آخری تاریخ اگلا دن رکھیں۔',
+              'يجب أن يكون وقت الانتهاء بعد وقت البداية للإجازة في نفس اليوم، أو حدد اليوم التالي كتاريخ انتهاء للإجازة الليلية.'
+            )}
+          </p>
+        );
+      }
+      return null;
+    })()}
   </div>
 )}
 
@@ -8913,7 +9040,7 @@ const sortedBookings = bookings
                           </p>
                           <p className="text-[11px] font-mono text-[#8B949E]">
   <span>
-    {lv.fullDay
+    {lv.fullDay !== false && !lv.startTime && !lv.endTime
       ? localizedOwnerText(
           ownerLang,
           'Full Day Off',
@@ -8935,7 +9062,18 @@ const sortedBookings = bookings
     </>
   )}
   </span>
-  {lv.reason ? ` · ${lv.reason}` : ''}
+  {lv.reason && lv.reason.trim()
+    ? ` · ${
+        lv.reason.trim().toLowerCase() === 'scheduled off / leave'
+          ? localizedOwnerText(
+              ownerLang,
+              'Scheduled Off / Leave',
+              'طے شدہ چھٹی',
+              'إجازة مجدولة'
+            )
+          : lv.reason
+      }`
+    : ''}
 </p>
                         </div>
                         <button
