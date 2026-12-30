@@ -1722,14 +1722,16 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
         {/* Public salon header: centered salon identity with a readable language control. */}
         <header
           dir="ltr"
-          className="sticky top-0 z-20 relative bg-[#161B22] border-b border-[#30363D] px-3 py-2.5 flex items-center justify-between gap-2"
+          className="sticky top-0 z-20 bg-[#161B22] border-b border-[#30363D] px-3 py-2.5 grid grid-cols-[minmax(92px,1fr)_minmax(0,auto)_minmax(92px,1fr)] items-center gap-2"
         >
-          <img
-            src={LOGO_URL}
-            alt={config.salonName}
-            className="size-11 sm:size-12 bg-transparent object-contain shrink-0"
-          />
-          <div className="absolute left-14 right-[6.75rem] sm:left-16 sm:right-28 text-center min-w-0">
+          <div className="min-w-0 flex justify-start">
+            <img
+              src={LOGO_URL}
+              alt={config.salonName}
+              className="size-11 sm:size-12 bg-transparent object-contain shrink-0"
+            />
+          </div>
+          <div className="min-w-0 text-center">
             {isDemo && (
               <div className="text-[9px] font-mono font-bold uppercase tracking-wider text-[#06B6D4]">
                 {copy.demoBadge}
@@ -1742,12 +1744,12 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
               {copy.flowTitle}
             </p>
           </div>
-          <div className="shrink-0">
+          <div className="min-w-0 flex justify-end">
             <select
               aria-label="Language"
               value={activeLang}
               onChange={(e) => setActiveLang(e.target.value as ClientPreferredLang)}
-              className="min-h-[42px] min-w-[92px] rounded-xl border border-[#06B6D4]/60 bg-[#0D1117] px-2.5 text-sm font-semibold text-[#F0F6FC] focus:outline-none focus:ring-2 focus:ring-[#06B6D4]/40"
+              className="min-h-[42px] min-w-[92px] max-w-full rounded-xl border border-[#06B6D4]/60 bg-[#0D1117] px-2.5 text-sm font-semibold text-[#F0F6FC] focus:outline-none focus:ring-2 focus:ring-[#06B6D4]/40"
             >
               {config.availableLanguages.map((l) => (
                 <option key={l.lang} value={l.lang}>
