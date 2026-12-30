@@ -61,9 +61,19 @@ const OWNER_USER: AuthUser = {
 };
 
 async function withNoopPgPool<T>(fn: () => Promise<T>): Promise<T> {
-  // The test file's hooks disable all database URLs; this helper intentionally
-  // runs against the in-memory unit-test store rather than a live staging DB.
-  return fn();
+  const client = {
+    async query() {
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const pool = { connect: async () => client as unknown as PoolClient } as unknown as Pool;
+  setPgPoolOverrideForTests(pool);
+  try {
+    return await fn();
+  } finally {
+    setPgPoolOverrideForTests(null);
+  }
 }
 
 test('syncSalonStylistsInPostgres assigns sequential default chair labels instead of duplicating Chair 1', async () => {
