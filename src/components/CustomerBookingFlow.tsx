@@ -231,7 +231,7 @@ const EN_FLOW_COPY: FlowCopy = {
   copyLocationBtn: 'Copy',
   copiedBtn: 'Copied',
   doneBtn: 'Done',
-  bookAnotherBtn: 'Book Another Slot',
+  bookAnotherBtn: 'Book New Visit',
   dealAppliedLabel: 'Deal Applied',
   minShort: 'min',
   todayLabel: 'Today',
@@ -320,7 +320,7 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
     keepBookingBtn: 'Booking Rakhein',
     cancelingBtn: 'Cancel ho raha hai...',
     addToCalendarBtn: 'Calendar Mein Save Karein (.ics)',
-    bookAnotherBtn: 'Naya Slot Book Karein',
+    bookAnotherBtn: 'Nayi Booking Karein',
     dealAppliedLabel: 'Deal Laagu',
     todayLabel: 'Aaj',
     tomorrowLabel: 'Kal',
@@ -503,7 +503,7 @@ const FLOW_COPY: Record<ClientPreferredLang, FlowCopy> = {
     copyLocationBtn: 'نسخ',
     copiedBtn: 'تم النسخ',
     doneBtn: 'تم',
-    bookAnotherBtn: 'حجز موعد آخر',
+    bookAnotherBtn: 'حجز موعد جديد',
     dealAppliedLabel: 'العرض المطبق',
     minShort: 'دقيقة',
     todayLabel: 'اليوم',
@@ -1719,54 +1719,48 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
             : 'h-full'
         }`}
       >
-        {/* Clean White-Label Top Header — NO WORKCRAFT branding text above Salon Name */}
+        {/* Public salon header: centered salon identity with a readable language control. */}
         <header
           dir="ltr"
-          className="sticky top-0 z-20 bg-[#161B22] border-b border-[#30363D] px-3.5 py-2.5 flex items-center justify-between gap-2"
+          className="sticky top-0 z-20 relative bg-[#161B22] border-b border-[#30363D] px-3 py-2.5 flex items-center justify-between gap-2"
         >
-          <div className="flex items-center gap-3 min-w-0">
-  <img
-    src={LOGO_URL}
-    alt={config.salonName}
-    className="size-12 sm:size-14 bg-transparent object-contain shrink-0"
-  />
-  <div className="min-w-0 flex flex-col">
-    {isDemo && (
-      <div className="flex items-center gap-1.5 mb-0.5">
-        <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-[#06B6D4]">
-          {copy.demoBadge}
-        </span>
-      </div>
-    )}
-    <h1 className="text-sm sm:text-base font-bold text-[#F0F6FC] truncate">
-      {config.salonName}
-    </h1>
-    <p className="text-xs font-semibold text-[#06B6D4] mt-0.5">
-      {copy.flowTitle}
-    </p>
-  </div>
-</div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
+          <img
+            src={LOGO_URL}
+            alt={config.salonName}
+            className="size-11 sm:size-12 bg-transparent object-contain shrink-0"
+          />
+          <div className="absolute left-14 right-[6.75rem] sm:left-16 sm:right-28 text-center min-w-0">
+            {isDemo && (
+              <div className="text-[9px] font-mono font-bold uppercase tracking-wider text-[#06B6D4]">
+                {copy.demoBadge}
+              </div>
+            )}
+            <h1 className="text-sm sm:text-base font-bold text-[#7DD3FC] truncate drop-shadow-[0_0_8px_rgba(6,182,212,0.28)]">
+              {config.salonName}
+            </h1>
+            <p className="text-xs sm:text-sm font-semibold text-[#06B6D4] mt-0.5">
+              {copy.flowTitle}
+            </p>
+          </div>
+          <div className="shrink-0">
             <select
               aria-label="Language"
               value={activeLang}
               onChange={(e) => setActiveLang(e.target.value as ClientPreferredLang)}
-              className="min-h-[28px] rounded-lg border border-[#30363D] bg-[#0D1117] px-1.5 text-[11px] text-[#F0F6FC] focus:outline-none focus:border-[#06B6D4]"
+              className="min-h-[42px] min-w-[92px] rounded-xl border border-[#06B6D4]/60 bg-[#0D1117] px-2.5 text-sm font-semibold text-[#F0F6FC] focus:outline-none focus:ring-2 focus:ring-[#06B6D4]/40"
             >
               {config.availableLanguages.map((l) => (
                 <option key={l.lang} value={l.lang}>
-  {l.lang === 'en'
-    ? 'English'
-    : l.lang === 'roman_ur'
-      ? 'Roman'
-      : l.lang === 'ur'
-        ? 'اردو'
-        : l.nativeLabel}
-</option>
+                  {l.lang === 'en'
+                    ? 'English'
+                    : l.lang === 'roman_ur'
+                      ? 'Roman'
+                      : l.lang === 'ur'
+                        ? 'اردو'
+                        : l.nativeLabel}
+                </option>
               ))}
             </select>
-
           </div>
         </header>
 
@@ -1947,6 +1941,15 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                         <span className="text-xs font-mono font-bold text-[#06B6D4]">
                           {copy.selectDate}
                         </span>
+                        <button
+                          type="button"
+                          aria-label="Close reschedule"
+                          title="Close reschedule"
+                          onClick={() => setReschedOpen(false)}
+                          className="size-10 shrink-0 rounded-lg border border-[#30363D] bg-[#161B22] text-[#C9D1D9] hover:border-[#06B6D4] hover:text-[#06B6D4] grid place-items-center"
+                        >
+                          <X className="size-4" />
+                        </button>
                         <input
                           type="date"
                           dir="ltr"
