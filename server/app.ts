@@ -25,8 +25,10 @@ import {
   getMonthlyUsageSnapshot,
   getPublicDealPayload,
   getSalonConciergeState,
+  getVerifiedClientAppointments,
   handleCustomerWhatsAppAction,
   hydrateConciergeStoreFromKv,
+  listRecentOffHoursAnnouncements,
   listSalonDeals,
   listSalonsForAgent,
   processWhatsAppWebhook,
@@ -125,6 +127,7 @@ import {
   syncSalonStylistsInPostgres,
   listActiveSalonStylistsInPostgres,
   listActiveSalonStylistRecordsInPostgres,
+  listRecentQrRegistrationsFromPostgres,
 } from './postgresRepo.js';
 import {
   resolveTargetLocale,
@@ -390,6 +393,20 @@ export function createApiApp(port = 3000): express.Express {
     return metaWebhookJsonParser(req, res, next);
   });
 
+  const dealVideoJsonParser = express.json({ limit: '28mb' });
+  app.use('/api/salons/:salonId/deals', (req, res, next) => {
+    if (req.method !== 'POST') return next();
+    const preParsed = (req as express.Request & { body?: unknown }).body;
+    if (preParsed !== undefined && !Buffer.isBuffer(preParsed)) {
+      return next();
+    }
+    if (req.readableEnded) {
+      if (req.body === undefined) req.body = {};
+      return next();
+    }
+    return dealVideoJsonParser(req, res, next);
+  });
+
   const jsonBodyParser = express.json({ limit: '4mb' });
   app.use((req, res, next) => {
     const preParsed = (req as express.Request & { body?: unknown }).body;
@@ -609,6 +626,17 @@ export function createApiApp(port = 3000): express.Express {
     return `${proto}://${host}`;
   };
 
+  const resolveLocalSalonForOwnerAccess = (idOrPublicCode: string) => {
+    const clean = idOrPublicCode.trim();
+    if (!clean) return null;
+    const found = listSalonsForAgent(null, true).find(
+      (s) => s.salonId === clean || s.publicCode === clean
+    );
+    return found
+      ? { id: found.salonId, publicCode: found.publicCode, salonName: found.salonName }
+      : null;
+  };
+
   app.post('/api/founder/owner-invites', requireAuth, requireRole('FOUNDER'), async (req: AuthenticatedRequest, res) => {
     const salonId = sanitizePlainText(req.body?.salonId, 80);
     const ownerName = sanitizePlainText(req.body?.ownerName, 120);
@@ -622,6 +650,7 @@ export function createApiApp(port = 3000): express.Express {
         salonId,
         ownerName,
         ownerPhoneE164: phone.e164,
+        resolveLocalSalon: resolveLocalSalonForOwnerAccess,
       });
       const origin = ownerInviteOrigin(req);
       return res.json({
@@ -631,7 +660,14 @@ export function createApiApp(port = 3000): express.Express {
       });
     } catch (err) {
       if (err instanceof OwnerAccessError) {
-        const status = err.code === 'FORBIDDEN' ? 403 : err.code === 'SALON_NOT_FOUND' ? 404 : 400;
+        const status =
+          err.code === 'DB_UNAVAILABLE'
+            ? 503
+            : err.code === 'FORBIDDEN'
+            ? 403
+            : err.code === 'SALON_NOT_FOUND'
+            ? 404
+            : 400;
         return res.status(status).json({ error: err.message });
       }
       console.error('Failed to create owner invite:', err);
@@ -653,6 +689,9 @@ export function createApiApp(port = 3000): express.Express {
       if (!summary) return res.status(404).json({ error: 'This invite link is invalid or has expired.' });
       return res.json({ ok: true, salonName: summary.salonName, ownerName: summary.ownerName });
     } catch (err) {
+      if (err instanceof OwnerAccessError && err.code === 'DB_UNAVAILABLE') {
+        return res.status(503).json({ error: err.message });
+      }
       console.error('Failed to inspect owner invite:', err);
       return res.status(503).json({ error: 'Invite service unavailable. Please try again.' });
     }
@@ -680,7 +719,7 @@ export function createApiApp(port = 3000): express.Express {
       return res.json({ authenticated: true, user });
     } catch (err) {
       if (err instanceof OwnerAccessError) {
-        const status = err.code === 'INVITE_INVALID' ? 404 : 409;
+        const status = err.code === 'DB_UNAVAILABLE' ? 503 : err.code === 'INVITE_INVALID' ? 404 : 409;
         return res.status(status).json({ error: err.message });
       }
       console.error('Failed to redeem owner invite:', err);
@@ -711,6 +750,9 @@ export function createApiApp(port = 3000): express.Express {
       }
       return res.status(401).json({ error: 'Phone number or PIN is incorrect.' });
     } catch (err) {
+      if (err instanceof OwnerAccessError && err.code === 'DB_UNAVAILABLE') {
+        return res.status(503).json({ error: err.message });
+      }
       console.error('Owner PIN login failed:', err);
       return res.status(503).json({ error: 'Login is unavailable right now. Please try again.' });
     }
@@ -1300,6 +1342,9 @@ export function createApiApp(port = 3000): express.Express {
       try {
         const authUser = req.authUser!;
         const body = req.body || {};
+        if (authUser.userRole === 'SALON_OWNER' && !authUser.salonId) {
+          return res.status(403).json({ error: 'Forbidden: salon owner session has no assigned salon.' });
+        }
         // SALON_OWNER sessions are strictly locked to SALON_OWNER; FOUNDER can post as FOUNDER or simulate SALON_OWNER from Preview mode
         const senderRole: 'FOUNDER' | 'SALON_OWNER' =
           authUser.userRole === 'FOUNDER'
@@ -1308,11 +1353,12 @@ export function createApiApp(port = 3000): express.Express {
               : 'FOUNDER'
             : 'SALON_OWNER';
 
+        const scopeSalonId = authUser.userRole === 'SALON_OWNER' ? authUser.salonId! : undefined;
         const threadId =
           typeof body.threadId === 'string' ? sanitizePlainText(body.threadId, 60) : undefined;
         const salonId =
-          authUser.userRole === 'SALON_OWNER' && authUser.salonId
-            ? authUser.salonId
+          authUser.userRole === 'SALON_OWNER'
+            ? authUser.salonId!
             : typeof body.salonId === 'string'
             ? sanitizePlainText(body.salonId, 60)
             : undefined;
@@ -1357,10 +1403,14 @@ export function createApiApp(port = 3000): express.Express {
           voiceName,
           audioDataUrl,
           sizeBytes,
+          scopeSalonId,
         });
 
         return res.status(201).json(updated);
       } catch (err) {
+        if (err instanceof Error && err.message === 'FORBIDDEN_VOICE_THREAD') {
+          return res.status(403).json({ error: 'Forbidden: cannot post into another salon thread.' });
+        }
         console.error('Failed to append voice thread message:', err);
         return res.status(500).json({ error: 'Could not save voice message.' });
       }
@@ -1374,14 +1424,19 @@ export function createApiApp(port = 3000): express.Express {
     (req: AuthenticatedRequest, res) => {
       const authUser = req.authUser!;
       const threadId = sanitizePlainText(req.params.threadId, 60);
-      if (authUser.userRole === 'SALON_OWNER' && authUser.salonId) {
+      let scopeSalonId: string | undefined;
+      if (authUser.userRole === 'SALON_OWNER') {
+        if (!authUser.salonId) {
+          return res.status(403).json({ error: 'Forbidden: salon owner session has no assigned salon.' });
+        }
+        scopeSalonId = authUser.salonId;
         const ownThreads = listVoiceThreads(authUser.salonId).threads;
         if (!ownThreads.some((t) => t.id === threadId)) {
           return res.status(403).json({ error: 'Forbidden: cannot mark another salon thread.' });
         }
       }
       const unread = Boolean(req.body?.unread);
-      return res.json(markVoiceThreadRead(threadId, unread));
+      return res.json(markVoiceThreadRead(threadId, unread, scopeSalonId));
     }
   );
 
@@ -1840,15 +1895,78 @@ export function createApiApp(port = 3000): express.Express {
       try {
         const { salonId } = req.params;
         const actor = derivePgActorFromAuthUser(req.authUser!, { targetSalonId: salonId });
-        const profile = await getSalonPublicProfile(salonId, actor);
+        const profile = await getSalonPublicProfile(salonId, actor, resolveLocalSalonForOwnerAccess);
         if (!profile) return res.status(404).json({ ok: false, error: 'Salon not found.' });
         return res.json({ ok: true, publicCode: profile.publicCode, salonName: profile.salonName });
       } catch (err) {
         if (err instanceof PgContextError) {
           return res.status(403).json({ ok: false, error: err.message });
         }
+        if (err instanceof OwnerAccessError && err.code === 'DB_UNAVAILABLE') {
+          return res.status(503).json({ ok: false, error: err.message });
+        }
         console.error('Failed to load salon public profile:', err);
         return res.status(503).json({ ok: false, error: 'Salon profile is unavailable right now.' });
+      }
+    }
+  );
+
+  // Recent public QR customer registrations for the salon owner dashboard.
+  app.get(
+    '/api/salons/:salonId/qr-registrations',
+    requireAuth,
+    requireSalonTenantAccess(false),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const { salonId } = req.params;
+        const actor = derivePgActorFromAuthUser(req.authUser!, { targetSalonId: salonId });
+        const rows = await listRecentQrRegistrationsFromPostgres(salonId, actor);
+        if (!rows) {
+          return res.status(503).json({
+            ok: false,
+            error: 'QR registrations database is unavailable.',
+          });
+        }
+        const origin = ownerInviteOrigin(req);
+        const registrations = rows.map((row) => ({
+          id: row.id,
+          name: row.name,
+          phone: row.phone,
+          registeredAt: row.registeredAt,
+          personalReturningShareUrl: row.publicCode
+            ? `${origin}/s/${encodeURIComponent(row.publicCode)}?src=qr`
+            : `${origin}/`,
+        }));
+        return res.json({ ok: true, registrations });
+      } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ ok: false, error: err.message });
+        }
+        console.error('Failed to load QR registrations:', err);
+        return res.status(500).json({ ok: false, error: 'Failed to load recent QR registrations.' });
+      }
+    }
+  );
+
+  app.get(
+    '/api/salons/:salonId/announcements/recent',
+    requireAuth,
+    requireSalonTenantAccess(false),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+        const { salonId } = req.params;
+        const rawWindow = Number(req.query.windowMinutes || 30);
+        const windowMinutes = Number.isFinite(rawWindow) ? rawWindow : 30;
+        const actor = derivePgActorFromAuthUser(req.authUser!, { targetSalonId: salonId });
+        const payload = await listRecentOffHoursAnnouncements(salonId, actor, windowMinutes);
+        return res.json(payload);
+      } catch (err) {
+        if (err instanceof PgContextError) {
+          return res.status(403).json({ ok: false, error: err.message });
+        }
+        console.error('Failed to load recent off-hours announcements:', err);
+        return res.status(500).json({ ok: false, error: 'Failed to load recent announcements.' });
       }
     }
   );
@@ -1866,6 +1984,9 @@ export function createApiApp(port = 3000): express.Express {
       } catch (err) {
         if (err instanceof PgContextError) {
           return res.status(403).json({ error: err.message });
+        }
+        if (err instanceof BookingLifecycleError) {
+          return res.status(err.statusCode).json({ error: err.message });
         }
         console.error('Failed to save retention settings:', err);
         return res.status(500).json({ error: 'Failed to save retention settings.' });
@@ -2063,6 +2184,7 @@ export function createApiApp(port = 3000): express.Express {
       const lang: ClientPreferredLang | undefined = rawLang
         ? sanitizeClientLang(rawLang)
         : undefined;
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
       const config = await getCustomerExperienceConfigAsync(salonId, activeToken, lang);
       return res.json(config);
     } catch (err) {
@@ -2075,6 +2197,62 @@ export function createApiApp(port = 3000): express.Express {
       }
       console.error('Customer experience config error:', err);
       return res.status(500).json({ error: 'Failed to load salon experience.' });
+    }
+  });
+
+  // Scoped "My Appointments" endpoint: requires a verified salon-scoped customer recognize token/cookie.
+  // Never returns appointments by unverified phone number or arbitrary client ID.
+  app.get('/api/public/salons/:salonCode/my-appointments', async (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      const ipKey = extractClientIpKey(req.header('x-forwarded-for'), req.ip);
+      const rl = await enforceRateLimit(`pub:myappts:${ipKey}`, 60, 60);
+      if (!rl.allowed) {
+        return res.status(429).json({ ok: false, error: 'Too many requests. Please wait a moment.' });
+      }
+
+      const salonCode = sanitizePlainText(req.params.salonCode, 60);
+      const salonId = await resolveSalonIdByPublicCodeAsync(salonCode);
+      if (!salonId) {
+        return res.status(404).json({ ok: false, error: 'Salon booking link not found.' });
+      }
+
+      const queryToken = typeof req.query.c === 'string' ? req.query.c.trim() : '';
+      const cookies = parseCookieHeader(req.header('cookie'));
+      const cookieToken = cookies[getCustomerCookieName(salonCode)] || '';
+      const activeToken = queryToken || cookieToken;
+      if (!activeToken) {
+        return res.status(401).json({
+          ok: false,
+          authenticated: false,
+          error: 'Verify your returning link or enter your booking link to view appointments.',
+          appointments: [],
+        });
+      }
+      const claims = verifyCustomerRecognizeToken(activeToken, salonId);
+      if (!claims?.clientId) {
+        return res.status(401).json({
+          ok: false,
+          authenticated: false,
+          error: 'Your customer session could not be verified for this salon.',
+          appointments: [],
+        });
+      }
+      const payload = await getVerifiedClientAppointments(salonId, claims.clientId);
+      return res.json(payload);
+    } catch (err) {
+      if (err instanceof PgContextError) {
+        return res.status(403).json({ ok: false, error: err.message });
+      }
+      if (err instanceof DatabaseUnavailableError || err instanceof BookingLifecycleError) {
+        return res.status(err.statusCode).json({
+          ok: false,
+          code: err instanceof DatabaseUnavailableError ? err.code : 'DB_UNAVAILABLE',
+          error: err.message,
+        });
+      }
+      console.error('My Appointments lookup error:', err);
+      return res.status(500).json({ ok: false, error: 'Failed to load appointments.' });
     }
   });
 
@@ -2224,6 +2402,8 @@ export function createApiApp(port = 3000): express.Express {
         demoBusyTimeSlot,
         actor: createPublicFlowSalonActor(salonId),
       });
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
       return res.json(availability);
     } catch (err) {
       if (err instanceof PgContextError) {
@@ -2701,6 +2881,9 @@ app.get(
 
   app.post('/api/whatsapp/meta-webhook', async (req, res) => {
     const appSecret = (process.env.WHATSAPP_APP_SECRET || '').trim();
+    if (!appSecret && process.env.NODE_ENV === 'production') {
+      return res.status(503).json({ error: 'Meta webhook secret is not configured.' });
+    }
     if (appSecret) {
       const sigHeader = req.header('x-hub-signature-256') || '';
       const rawBody = (req as express.Request & { rawBody?: Buffer }).rawBody;
@@ -2709,7 +2892,9 @@ app.get(
       }
       const expectedSig =
         'sha256=' + crypto.createHmac('sha256', appSecret).update(rawBody).digest('hex');
-      if (sigHeader !== expectedSig) {
+      const sigHash = crypto.createHash('sha256').update(sigHeader).digest();
+      const expectedHash = crypto.createHash('sha256').update(expectedSig).digest();
+      if (!crypto.timingSafeEqual(sigHash, expectedHash)) {
         return res.status(401).json({ error: 'Invalid Meta webhook signature.' });
       }
     }
@@ -3119,7 +3304,13 @@ app.get(
         if (err instanceof PgContextError) {
           return res.status(403).json({ error: err.message });
         }
-
+        const msg = err instanceof Error ? err.message : '';
+        if (/package allows|already exists|must be unique|could not be found/i.test(msg)) {
+          return res.status(409).json({ error: msg });
+        }
+        if (/PostgreSQL is not configured/i.test(msg)) {
+          return res.status(503).json({ error: 'Staff database is unavailable.' });
+        }
         console.error('Save barbers error:', err);
         return res.status(500).json({
           error: 'Failed to save salon staff.',
