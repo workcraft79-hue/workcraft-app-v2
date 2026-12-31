@@ -64,6 +64,13 @@ import { spokenBookingTime } from '../lib/spokenBookingTime';
 import { selectBookingsDueForAutoComplete } from '../lib/bookingAutoComplete';
 import { OwnerBookingSyncNotice, type BookingNoticeCode } from './OwnerBookingSyncNotice';
 import { SalonRetentionSettingsPanel } from './SalonRetentionSettingsPanel';
+import { SalonScheduleEditor } from './SalonScheduleEditor';
+import {
+  formatEmptyOffHoursMessage,
+  formatOffHoursAnnouncementText,
+  selectNewOffHoursEvents,
+  type AnnouncementLang,
+} from '../lib/offHoursSpeech';
 import { VoiceRecorder, type RecordedOpusClip, type VoiceRecorderHandle } from './VoiceRecorder';
 import {
   INITIAL_VOICE_THREADS,
@@ -74,7 +81,9 @@ import { Contact, SalonProfile } from '../types';
 import type { AuthUser } from '../types/auth';
 import type {
   CustomerAvailabilityResponse,
+  OffHoursAnnouncementsResponse,
   SalonConciergeStateResponse,
+  SalonOperatingHours,
   SalonPackageTier,
 } from '../types/concierge';
 import { generate214Contacts } from '../data/mockData';
@@ -189,19 +198,13 @@ interface HumanHandoverAlert {
   handled: boolean;
 }
 
-interface SalonHoursConfig {
-  monThuOpen: string;
-  monThuClose: string;
+type SalonHoursConfig = SalonOperatingHours & {
   monThuClosed: boolean;
-  fridayOpen: string;
-  fridayClose: string;
   fridayBreakStart: string;
   fridayBreakEnd: string;
   fridayClosed: boolean;
-  satSunOpen: string;
-  satSunClose: string;
   satSunClosed: boolean;
-}
+};
 
 function parseTimeSlotMinutes(slot: string): number {
   const m = slot.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i);
@@ -2045,7 +2048,9 @@ type OwnerSectionMode =
   ]);
   const [salonHours, setSalonHours] = useState<SalonHoursConfig>(() => {
     try {
-      const saved = localStorage.getItem('wcl_salon_hours');
+      const saved =
+        localStorage.getItem(`wcl_salon_hours:${currentSalon.id}`) ||
+        null;
       if (saved) return JSON.parse(saved) as SalonHoursConfig;
     } catch {}
     return {
@@ -2273,9 +2278,7 @@ const [endHour = '04', endMinute = '00'] = endClock.split(':');
   const normalizedActiveSalonKey = activeVoiceSalonId.replace(/^salon-/, '').toLowerCase();
   const activeFounderVoiceThread: VoiceThreadItem =
     salonVoiceThreads.find(
-      (t) =>
-        t.salonId.replace(/^salon-/, '').toLowerCase() === normalizedActiveSalonKey ||
-        t.salonName.trim().toLowerCase() === currentSalon.name.trim().toLowerCase()
+      (t) => t.salonId.replace(/^salon-/, '').toLowerCase() === normalizedActiveSalonKey
     ) || {
       id: `wc-${activeVoiceSalonId}`,
       serialNumber: String(100 + Math.max(0, salonsState.findIndex((s) => s.id === currentSalon.id)) + 1),
@@ -2683,12 +2686,15 @@ const [endHour = '04', endMinute = '00'] = endClock.split(':');
               monThuClosed: Boolean(oh.monThuClosed),
               fridayOpen: oh.fridayOpen,
               fridayClose: oh.fridayClose,
-              fridayBreakStart: oh.fridayBreakStart || '01:00 PM',
-              fridayBreakEnd: oh.fridayBreakEnd || '02:30 PM',
+              fridayBreakStart: oh.fridayBreakStart ?? '',
+              fridayBreakEnd: oh.fridayBreakEnd ?? '',
               fridayClosed: Boolean(oh.fridayClosed),
               satSunOpen: oh.satSunOpen,
               satSunClose: oh.satSunClose,
               satSunClosed: Boolean(oh.satSunClosed),
+              weeklyHours: oh.weeklyHours,
+              breaks: oh.breaks,
+              temporaryClosures: oh.temporaryClosures,
             });
           }
           if (Array.isArray(data.settings?.enabledServices) && data.settings.enabledServices.length > 0) {
@@ -2766,6 +2772,7 @@ const [endHour = '04', endMinute = '00'] = endClock.split(':');
         `/api/salons/${encodeURIComponent(currentSalon.id)}/walkin-queue`,
         {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             clientName: walkInName.trim(),
@@ -2776,16 +2783,23 @@ const [endHour = '04', endMinute = '00'] = endClock.split(':');
           }),
         }
       );
-      if (res.ok) {
-        const nextState = (await res.json()) as SalonConciergeStateResponse;
-        setConciergeState(nextState);
-        setWalkInName('');
-        setWalkInPhone('');
-        setWalkInService('');
-        setShowWalkInForm(false);
-        setMaintToast('✓ Walk-in guest added to live queue.');
-        setTimeout(() => setMaintToast(null), 3500);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setMaintToast((err as { error?: string }).error || 'Could not add walk-in guest.');
+        setTimeout(() => setMaintToast(null), 4000);
+        return;
       }
+      const nextState = (await res.json()) as SalonConciergeStateResponse;
+      setConciergeState(nextState);
+      setWalkInName('');
+      setWalkInPhone('');
+      setWalkInService('');
+      setShowWalkInForm(false);
+      setMaintToast('✓ Walk-in guest added to live queue.');
+      setTimeout(() => setMaintToast(null), 3500);
+    } catch {
+      setMaintToast('Unable to reach server while adding walk-in guest.');
+      setTimeout(() => setMaintToast(null), 4000);
     } finally {
       setIsSavingOpsCard(false);
     }
@@ -2800,21 +2814,29 @@ const [endHour = '04', endMinute = '00'] = endClock.split(':');
         `/api/salons/${encodeURIComponent(currentSalon.id)}/walkin-queue/${encodeURIComponent(itemId)}`,
         {
           method: 'PATCH',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ status }),
         }
       );
-      if (res.ok) {
-        const nextState = (await res.json()) as SalonConciergeStateResponse;
-        setConciergeState(nextState);
-        setMaintToast(
-          status === 'NOTIFIED'
-            ? '📲 Turn notification logged for guest.'
-            : '✓ Walk-in guest seated.'
-        );
-        setTimeout(() => setMaintToast(null), 3000);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setMaintToast((err as { error?: string }).error || 'Could not update walk-in status.');
+        setTimeout(() => setMaintToast(null), 4000);
+        return;
       }
-    } catch {}
+      const nextState = (await res.json()) as SalonConciergeStateResponse;
+      setConciergeState(nextState);
+      setMaintToast(
+        status === 'NOTIFIED'
+          ? '📲 Turn notification logged for guest.'
+          : '✓ Walk-in guest seated.'
+      );
+      setTimeout(() => setMaintToast(null), 3000);
+    } catch {
+      setMaintToast('Unable to reach server while updating walk-in status.');
+      setTimeout(() => setMaintToast(null), 4000);
+    }
   };
 
   const handleAddBridalBooking = async (e: React.FormEvent) => {
@@ -2826,6 +2848,7 @@ const [endHour = '04', endMinute = '00'] = endClock.split(':');
         `/api/salons/${encodeURIComponent(currentSalon.id)}/bridal-bookings`,
         {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             brideOrEventName: bridalName.trim(),
@@ -2839,16 +2862,23 @@ const [endHour = '04', endMinute = '00'] = endClock.split(':');
           }),
         }
       );
-      if (res.ok) {
-        const nextState = (await res.json()) as SalonConciergeStateResponse;
-        setConciergeState(nextState);
-        setBridalName('');
-        setBridalPhone('');
-        setBridalEventDate('');
-        setShowBridalForm(false);
-        setMaintToast('✓ Bridal / Event booking advance locked.');
-        setTimeout(() => setMaintToast(null), 3500);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setMaintToast((err as { error?: string }).error || 'Could not save bridal booking.');
+        setTimeout(() => setMaintToast(null), 4000);
+        return;
       }
+      const nextState = (await res.json()) as SalonConciergeStateResponse;
+      setConciergeState(nextState);
+      setBridalName('');
+      setBridalPhone('');
+      setBridalEventDate('');
+      setShowBridalForm(false);
+      setMaintToast('✓ Bridal / Event booking advance locked.');
+      setTimeout(() => setMaintToast(null), 3500);
+    } catch {
+      setMaintToast('Unable to reach server while saving bridal booking.');
+      setTimeout(() => setMaintToast(null), 4000);
     } finally {
       setIsSavingOpsCard(false);
     }
@@ -2858,15 +2888,22 @@ const [endHour = '04', endMinute = '00'] = endClock.split(':');
     try {
       const res = await fetch(
         `/api/salons/${encodeURIComponent(currentSalon.id)}/bridal-bookings/${encodeURIComponent(bookingId)}/settle`,
-        { method: 'POST' }
+        { method: 'POST', credentials: 'include' }
       );
-      if (res.ok) {
-        const nextState = (await res.json()) as SalonConciergeStateResponse;
-        setConciergeState(nextState);
-        setMaintToast('✓ Remaining bridal balance marked settled.');
-        setTimeout(() => setMaintToast(null), 3500);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setMaintToast((err as { error?: string }).error || 'Could not settle bridal balance.');
+        setTimeout(() => setMaintToast(null), 4000);
+        return;
       }
-    } catch {}
+      const nextState = (await res.json()) as SalonConciergeStateResponse;
+      setConciergeState(nextState);
+      setMaintToast('✓ Remaining bridal balance marked settled.');
+      setTimeout(() => setMaintToast(null), 3500);
+    } catch {
+      setMaintToast('Unable to reach server while settling bridal balance.');
+      setTimeout(() => setMaintToast(null), 4000);
+    }
   };
 
   const handleAddServicePackage = async (e: React.FormEvent) => {
@@ -2878,6 +2915,7 @@ const [endHour = '04', endMinute = '00'] = endClock.split(':');
         `/api/salons/${encodeURIComponent(currentSalon.id)}/packages`,
         {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             clientName: pkgClientName.trim(),
@@ -2887,15 +2925,22 @@ const [endHour = '04', endMinute = '00'] = endClock.split(':');
           }),
         }
       );
-      if (res.ok) {
-        const nextState = (await res.json()) as SalonConciergeStateResponse;
-        setConciergeState(nextState);
-        setPkgClientName('');
-        setPkgTitle('');
-        setShowPackageForm(false);
-        setMaintToast('✓ Prepaid session pass issued.');
-        setTimeout(() => setMaintToast(null), 3500);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setMaintToast((err as { error?: string }).error || 'Could not issue prepaid pass.');
+        setTimeout(() => setMaintToast(null), 4000);
+        return;
       }
+      const nextState = (await res.json()) as SalonConciergeStateResponse;
+      setConciergeState(nextState);
+      setPkgClientName('');
+      setPkgTitle('');
+      setShowPackageForm(false);
+      setMaintToast('✓ Prepaid session pass issued.');
+      setTimeout(() => setMaintToast(null), 3500);
+    } catch {
+      setMaintToast('Unable to reach server while issuing prepaid pass.');
+      setTimeout(() => setMaintToast(null), 4000);
     } finally {
       setIsSavingOpsCard(false);
     }
@@ -2905,22 +2950,29 @@ const [endHour = '04', endMinute = '00'] = endClock.split(':');
     try {
       const res = await fetch(
         `/api/salons/${encodeURIComponent(currentSalon.id)}/packages/${encodeURIComponent(pkgId)}/use-session`,
-        { method: 'POST' }
+        { method: 'POST', credentials: 'include' }
       );
-      if (res.ok) {
-        const nextState = (await res.json()) as SalonConciergeStateResponse;
-        setConciergeState(nextState);
-        setMaintToast('✓ 1 prepaid session checked off.');
-        setTimeout(() => setMaintToast(null), 3000);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setMaintToast((err as { error?: string }).error || 'Could not check off package session.');
+        setTimeout(() => setMaintToast(null), 4000);
+        return;
       }
-    } catch {}
+      const nextState = (await res.json()) as SalonConciergeStateResponse;
+      setConciergeState(nextState);
+      setMaintToast('✓ 1 prepaid session checked off.');
+      setTimeout(() => setMaintToast(null), 3000);
+    } catch {
+      setMaintToast('Unable to reach server while updating package.');
+      setTimeout(() => setMaintToast(null), 4000);
+    }
   };
 
   const handleResolveOwnerAlert = async (alertId: string) => {
     try {
       const res = await fetch(
         `/api/salons/${encodeURIComponent(currentSalon.id)}/alerts/${encodeURIComponent(alertId)}/resolve`,
-        { method: 'POST' }
+        { method: 'POST', credentials: 'include' }
       );
       if (!res.ok) throw new Error('Failed to resolve alert');
       const nextState = (await res.json()) as SalonConciergeStateResponse;
@@ -2929,6 +2981,7 @@ const [endHour = '04', endMinute = '00'] = endClock.split(':');
       setTimeout(() => setMaintToast(null), 4000);
     } catch {
       setMaintToast('Could not update alert status.');
+      setTimeout(() => setMaintToast(null), 4000);
     }
   };
 
@@ -3384,8 +3437,9 @@ const [endHour = '04', endMinute = '00'] = endClock.split(':');
       10000000000 + Math.random() * 90000000000
     )}`;
     try {
-      await fetch(`/api/salons/${encodeURIComponent(currentSalon.id)}/payments/maintenance`, {
+      const res = await fetch(`/api/salons/${encodeURIComponent(currentSalon.id)}/payments/maintenance`, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           salonName: currentSalon.name,
@@ -3395,22 +3449,40 @@ const [endHour = '04', endMinute = '00'] = endClock.split(':');
           tid,
         }),
       });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        submission?: { status?: string; tid?: string };
+      };
+      if (!res.ok) {
+        setMaintToast(data.error || 'Could not submit maintenance payment. Please try again.');
+        setTimeout(() => setMaintToast(null), 5000);
+        return;
+      }
+      const verifiedStatus = data.submission?.status;
+      setMaintTid(data.submission?.tid || tid);
+      if (verifiedStatus === 'APPROVED') {
+        setMaintCycleStage('PAID_ACTIVE');
+        setMaintPaidDate(
+          new Date().toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' })
+        );
+        const localizedSuccess: Record<VoiceLang, string> = {
+          en: `Auto-Match Cleared: ${regionConfig.symbol}${currentSalon.maint.toLocaleString()} paid from ${currentSalon.phone}. Metrics Box unlocked & Tier-1 Priority restored!`,
+          ur: `ادائیگی خودکار تصدیق ہو گئی: ${regionConfig.symbol}${currentSalon.maint.toLocaleString()} (${currentSalon.phone})۔ آپ کا میٹرکس باکس اور Tier-1 ترجیحی نظام بحال کر دیا گیا ہے!`,
+          ar: `تم التحقق التلقائي من الدفع: ${regionConfig.symbol}${currentSalon.maint.toLocaleString()} (${currentSalon.phone}). تم فتح الإحصائيات واستعادة الأولوية الفورية!`,
+        };
+        setMaintToast(localizedSuccess[ownerLang]);
+      } else {
+        setMaintToast(
+          `Payment reference ${data.submission?.tid || tid} submitted and is pending Founder approval.`
+        );
+      }
+      setTimeout(() => setMaintToast(null), 6000);
     } catch {
-      // non-blocking offline/static fallback
+      setMaintToast('Unable to reach server while submitting maintenance payment.');
+      setTimeout(() => setMaintToast(null), 5000);
+    } finally {
+      setIsPayingMaint(false);
     }
-    setIsPayingMaint(false);
-    setMaintCycleStage('PAID_ACTIVE');
-    setMaintTid(tid);
-    setMaintPaidDate(
-      new Date().toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' })
-    );
-    const localizedSuccess: Record<VoiceLang, string> = {
-      en: `Auto-Match Cleared: ${regionConfig.symbol}${currentSalon.maint.toLocaleString()} paid from ${currentSalon.phone}. Metrics Box unlocked & Tier-1 Priority restored!`,
-      ur: `ادائیگی خودکار تصدیق ہو گئی: ${regionConfig.symbol}${currentSalon.maint.toLocaleString()} (${currentSalon.phone})۔ آپ کا میٹرکس باکس اور Tier-1 ترجیحی نظام بحال کر دیا گیا ہے!`,
-      ar: `تم التحقق التلقائي من الدفع: ${regionConfig.symbol}${currentSalon.maint.toLocaleString()} (${currentSalon.phone}). تم فتح الإحصائيات واستعادة الأولوية الفورية!`,
-    };
-    setMaintToast(localizedSuccess[ownerLang]);
-    setTimeout(() => setMaintToast(null), 6000);
   };
 
   const handleConfirmMaintPayment = async () => {
@@ -4389,7 +4461,9 @@ setBarberChairs(restoredChairs);
     if (changed) setServiceTranslationsVersion((v) => v + 1);
   }, [conciergeState]);
 
-  const syncSalonConfigToBackend = async (patch: Record<string, unknown>) => {
+  const syncSalonConfigToBackend = async (
+    patch: Record<string, unknown>
+  ): Promise<{ ok: boolean; error?: string }> => {
     try {
       const res = await fetch(
         `/api/salons/${encodeURIComponent(currentSalon.id)}/retention-settings`,
@@ -4400,23 +4474,110 @@ setBarberChairs(restoredChairs);
           body: JSON.stringify(patch),
         }
       );
-      if (res.ok) {
-        const updated = (await res.json()) as SalonConciergeStateResponse;
-        setConciergeState(updated);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          ok: false,
+          error: (data as { error?: string })?.error || 'Could not save changes to server.',
+        };
       }
+      setConciergeState(data as SalonConciergeStateResponse);
+      return { ok: true };
     } catch {
-      // Non-fatal fallback retains local state
+      return { ok: false, error: 'Unable to reach server. Please try again.' };
     }
   };
 
+  const [isSavingSalonHours, setIsSavingSalonHours] = useState(false);
+  const [isCheckingAnnouncements, setIsCheckingAnnouncements] = useState(false);
+
   const handleSaveSalonHours = async (e: React.FormEvent) => {
     e.preventDefault();
+    setIsSavingSalonHours(true);
     try {
-      localStorage.setItem('wcl_salon_hours', JSON.stringify(salonHours));
-    } catch {}
-    await syncSalonConfigToBackend({ operatingHours: salonHours });
-    setMaintToast('✓ Salon operating hours saved and synced to WhatsApp Concierge.');
-    setTimeout(() => setMaintToast(null), 4000);
+      const result = await syncSalonConfigToBackend({ operatingHours: salonHours });
+      if (!result.ok) {
+        setMaintToast(result.error || 'Could not save salon operating hours.');
+        setTimeout(() => setMaintToast(null), 4500);
+        return;
+      }
+      try {
+        localStorage.setItem(`wcl_salon_hours:${currentSalon.id}`, JSON.stringify(salonHours));
+      } catch {}
+      setMaintToast('✓ Salon schedule saved and synced to public availability.');
+      setTimeout(() => setMaintToast(null), 4000);
+    } finally {
+      setIsSavingSalonHours(false);
+    }
+  };
+
+  const handleAnnounceRecentUpdates = async () => {
+    if (isCheckingAnnouncements) return;
+    setIsCheckingAnnouncements(true);
+    try {
+      const res = await fetch(
+        `/api/salons/${encodeURIComponent(currentSalon.id)}/announcements/recent?windowMinutes=30`,
+        { credentials: 'include', cache: 'no-store' }
+      );
+      if (!res.ok) {
+        setMaintToast('Could not load recent booking updates.');
+        setTimeout(() => setMaintToast(null), 4000);
+        return;
+      }
+      const data = (await res.json()) as OffHoursAnnouncementsResponse;
+      const configuredLang: AnnouncementLang =
+        ownerLang === 'ur' || ownerLang === 'ar'
+          ? ownerLang
+          : data.defaultLang === 'ur' || data.defaultLang === 'ar'
+          ? data.defaultLang
+          : 'en';
+
+      const storageKey = `wcl_announced_events:${currentSalon.id}`;
+      let announcedIds = new Set<string>();
+      try {
+        const raw = localStorage.getItem(storageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            announcedIds = new Set(parsed.filter((x): x is string => typeof x === 'string'));
+          }
+        }
+      } catch {}
+
+      const freshEvents = selectNewOffHoursEvents(
+        Array.isArray(data.events) ? data.events : [],
+        announcedIds,
+        Date.now(),
+        data.windowMinutes || 30
+      );
+
+      if (freshEvents.length === 0) {
+        const emptyMsg = formatEmptyOffHoursMessage(configuredLang);
+        setMaintToast(emptyMsg);
+        setTimeout(() => setMaintToast(null), 4000);
+        speakHandsFree(emptyMsg, configuredLang, true);
+        return;
+      }
+
+      const nextIds = Array.from(
+        new Set([...announcedIds, ...freshEvents.map((ev) => ev.id)])
+      ).slice(-200);
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(nextIds));
+      } catch {}
+
+      const spokenBatch = freshEvents
+        .map((ev) => formatOffHoursAnnouncementText(ev, configuredLang))
+        .join(' ');
+      setMaintToast(`✓ Announcing ${freshEvents.length} update${freshEvents.length === 1 ? '' : 's'} from the last 30 mins.`);
+      setTimeout(() => setMaintToast(null), 5000);
+      speakHandsFree(spokenBatch, configuredLang, true);
+    } catch {
+      setMaintToast('Could not reach server for recent booking updates.');
+      setTimeout(() => setMaintToast(null), 4000);
+    } finally {
+      setIsCheckingAnnouncements(false);
+    }
   };
 
   const translateClientRemarkForOwner = (
@@ -4675,6 +4836,7 @@ setBarberChairs(restoredChairs);
 
       fetch(`/api/salons/${encodeURIComponent(currentSalon.id)}/counter-sleep`, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sleeping: true }),
       })
@@ -4708,6 +4870,7 @@ setBarberChairs(restoredChairs);
 
     fetch(`/api/salons/${encodeURIComponent(currentSalon.id)}/counter-sleep`, {
       method: 'POST',
+      credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sleeping: false }),
     })
@@ -5361,7 +5524,7 @@ const timeLabel = `${getLocalPart('hour')}:${getLocalPart('minute')} ${getLocalP
       const data = await res.json().catch(() => ({}));
       if (res.ok && data?.ok) {
         if (data.state) setConciergeState(data.state);
-      } else if (res.status !== 404) {
+      } else {
         setOwnerReschedError(data?.error || 'Could not reschedule slot right now.');
         setSubmittingOwnerResched(false);
         return;
@@ -5489,11 +5652,13 @@ const timeLabel = `${getLocalPart('hour')}:${getLocalPart('minute')} ${getLocalP
       silent = false,
     } = params;
 
+    let serverLockId = `WLK-${Date.now().toString().slice(-4)}`;
     try {
       const res = await fetch(
         `/api/salons/${encodeURIComponent(currentSalon.id)}/chair-locks`,
         {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             barberName,
@@ -5509,15 +5674,27 @@ const timeLabel = `${getLocalPart('hour')}:${getLocalPart('minute')} ${getLocalP
           }),
         }
       );
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.lock?.id) seenApptIdsRef.current.add(data.lock.id);
-        if (data?.state) setConciergeState(data.state);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setMaintToast((data as { error?: string })?.error || `Could not lock ${barberName}'s chair.`);
+        setTimeout(() => setMaintToast(null), 4500);
+        return;
       }
-    } catch {}
+      if ((data as { lock?: { id?: string } })?.lock?.id) {
+        serverLockId = (data as { lock: { id: string } }).lock.id;
+        seenApptIdsRef.current.add(serverLockId);
+      }
+      if ((data as { state?: SalonConciergeStateResponse })?.state) {
+        setConciergeState((data as { state: SalonConciergeStateResponse }).state);
+      }
+    } catch {
+      setMaintToast(`Unable to reach server while locking ${barberName}'s chair.`);
+      setTimeout(() => setMaintToast(null), 4500);
+      return;
+    }
 
     const lockBooking: BookingRecord = {
-      id: `WLK-${Date.now().toString().slice(-4)}`,
+      id: serverLockId,
       clientName:
         source === 'VOICE'
           ? `Walk-In · Voice Lock (${durationMins}m)`
@@ -5570,15 +5747,22 @@ const timeLabel = `${getLocalPart('hour')}:${getLocalPart('minute')} ${getLocalP
     try {
       const res = await fetch(
         `/api/salons/${encodeURIComponent(currentSalon.id)}/chair-locks/${encodeURIComponent(lockId)}`,
-        { method: 'DELETE' }
+        { method: 'DELETE', credentials: 'include' }
       );
-      if (res.ok) {
-        const nextState = (await res.json()) as SalonConciergeStateResponse;
-        setConciergeState(nextState);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setMaintToast((err as { error?: string })?.error || `Could not unlock ${barberName}'s chair.`);
+        setTimeout(() => setMaintToast(null), 4500);
+        return;
       }
-    } catch {}
-    setMaintToast(`✓ ${barberName}'s chair unlocked and open for WhatsApp bookings.`);
-    setTimeout(() => setMaintToast(null), 3500);
+      const nextState = (await res.json()) as SalonConciergeStateResponse;
+      setConciergeState(nextState);
+      setMaintToast(`✓ ${barberName}'s chair unlocked and open for WhatsApp bookings.`);
+      setTimeout(() => setMaintToast(null), 3500);
+    } catch {
+      setMaintToast(`Unable to reach server while unlocking ${barberName}'s chair.`);
+      setTimeout(() => setMaintToast(null), 4500);
+    }
   };
 
   const handleQuickPillTap = (barber: string, durationMins: number) => {
@@ -6060,16 +6244,24 @@ const timeLabel = `${getLocalPart('hour')}:${getLocalPart('minute')} ${getLocalP
         `/api/salons/${encodeURIComponent(currentSalon.id)}/activate-billing`,
         {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ billingStatus: 'ACTIVE' }),
         }
       );
-      if (res.ok) {
-        const data = (await res.json()) as { state?: SalonConciergeStateResponse };
-        if (data.state) setConciergeState(data.state);
-        setMaintToast('Billing activated! Automated WhatsApp blasts are now unlocked.');
-        setTimeout(() => setMaintToast(null), 4000);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setMaintToast((err as { error?: string })?.error || 'Could not activate billing.');
+        setTimeout(() => setMaintToast(null), 4500);
+        return;
       }
+      const data = (await res.json()) as { state?: SalonConciergeStateResponse };
+      if (data.state) setConciergeState(data.state);
+      setMaintToast('Billing activated! Automated WhatsApp blasts are now unlocked.');
+      setTimeout(() => setMaintToast(null), 4000);
+    } catch {
+      setMaintToast('Unable to reach server while activating billing.');
+      setTimeout(() => setMaintToast(null), 4500);
     } finally {
       setIsActivatingBilling(false);
     }
@@ -6328,6 +6520,28 @@ const sortedBookings = bookings
                   : 'Muted'}
               </span>
             </button>
+
+            {!isFounderInspector && (
+              <button
+                type="button"
+                disabled={isCheckingAnnouncements}
+                onClick={() => void handleAnnounceRecentUpdates()}
+                className="min-h-[42px] rounded-xl border border-[#D29922]/60 bg-[#0D1117] hover:bg-[#D29922]/15 disabled:opacity-60 px-2.5 inline-flex items-center gap-1.5 text-[11px] font-mono font-bold text-[#D29922] transition"
+                title="Announce booking changes from the previous 30 minutes"
+                aria-label="Announce booking changes from the previous 30 minutes"
+              >
+                <BellRing className="size-4 shrink-0" />
+                <span className="hidden sm:inline">
+                  {isCheckingAnnouncements
+                    ? '...'
+                    : ownerLang === 'ur'
+                    ? '30 منٹ اپڈیٹس'
+                    : ownerLang === 'ar'
+                    ? 'تحديثات 30 د'
+                    : '30m Updates'}
+                </span>
+              </button>
+            )}
 
             {!isAudioUnlocked && !isFounderInspector && (
               <button
@@ -9130,17 +9344,30 @@ const sortedBookings = bookings
                       e.preventDefault();
                       if (!customServiceName.trim() || isTranslatingCustomService) return;
                       const cleanName = customServiceName.trim();
+                      const parsedPrice = parseInt(customServicePrice, 10);
+                      const parsedDuration = parseInt(customServiceDuration, 10);
+                      if (Number.isNaN(parsedPrice) || parsedPrice < 0) {
+                        setMaintToast('Please enter a valid price (0 or higher).');
+                        setTimeout(() => setMaintToast(null), 4000);
+                        return;
+                      }
                       const newSvc = {
                         id: `custom_${Date.now()}`,
                         name: cleanName,
-                        durationMins: parseInt(customServiceDuration, 10) || 35,
-                        price: parseInt(customServicePrice, 10) || 1000,
+                        durationMins: Number.isNaN(parsedDuration) || parsedDuration < 5 ? 35 : parsedDuration,
+                        price: parsedPrice,
                         active: true,
                       };
                       setIsTranslatingCustomService(true);
                       const nextServices = [...services, newSvc];
+                      const syncResult = await syncSalonConfigToBackend({ enabledServices: nextServices });
+                      if (!syncResult.ok) {
+                        setIsTranslatingCustomService(false);
+                        setMaintToast(syncResult.error || `Could not save "${newSvc.name}".`);
+                        setTimeout(() => setMaintToast(null), 4500);
+                        return;
+                      }
                       setServices(nextServices);
-                      void syncSalonConfigToBackend({ enabledServices: nextServices });
                       try {
                         const trRes = await fetch('/api/translate-service', {
                           method: 'POST',
@@ -9198,6 +9425,7 @@ const sortedBookings = bookings
                         type="number"
                         dir="ltr"
                         required
+                        min={0}
                         placeholder={`${regionConfig.currency}`}
                         value={customServicePrice}
                         onChange={(e) => setCustomServicePrice(e.target.value)}
@@ -9278,9 +9506,10 @@ const sortedBookings = bookings
                           <input
                             type="number"
                             dir="ltr"
+                            min={0}
                             value={item.price}
                             onChange={(e) =>
-                              handleUpdatePrice(item.id, parseInt(e.target.value, 10) || 0)
+                              handleUpdatePrice(item.id, Math.max(0, parseInt(e.target.value, 10) || 0))
                             }
                             className="w-28 min-h-[48px] rounded-xl border border-[#30363D] bg-[#161B22] px-3 py-2 text-sm text-left [unicode-bidi:isolate] font-mono font-bold text-[#D29922] focus:outline-none focus:border-[#06B6D4]"
                           />
@@ -9294,7 +9523,12 @@ const sortedBookings = bookings
                   <button
                     type="button"
                     onClick={async () => {
-                      await syncSalonConfigToBackend({ enabledServices: services });
+                      const result = await syncSalonConfigToBackend({ enabledServices: services });
+                      if (!result.ok) {
+                        setMaintToast(result.error || 'Could not save service menu.');
+                        setTimeout(() => setMaintToast(null), 4500);
+                        return;
+                      }
                       setMaintToast('✓ Service menu, prices & durations synced to WhatsApp Concierge.');
                       setTimeout(() => setMaintToast(null), 4000);
                     }}
@@ -9308,233 +9542,30 @@ const sortedBookings = bookings
             </PortalCard>
           )}
 
-          {/* 3. SALON HOURS (Editable Opening/Closing Days & Times) */}
+          {/* 3. SALON SCHEDULE (Independent Mon–Sun Hours, Breaks & Temporary Closures) */}
           {manageSubSection === 'HOURS' && (
             <PortalCard
               title={ui.salonHoursTitle}
               kicker={ui.salonHoursKicker}
             >
-              <form onSubmit={handleSaveSalonHours} className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-xs text-[#8B949E] font-sans">
-                    {ui.salonHoursDesc}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSalonHours((prev) => ({
-                        ...prev,
-                        monThuClosed: false,
-                        fridayClosed: false,
-                        satSunClosed: false,
-                        fridayOpen: prev.monThuOpen,
-                        fridayClose: prev.monThuClose,
-                        satSunOpen: prev.monThuOpen,
-                        satSunClose: prev.monThuClose,
-                        fridayBreakStart: '',
-                        fridayBreakEnd: '',
-                      }))
-                    }
-                    className="min-h-[38px] rounded-xl border border-[#30363D] bg-[#0D1117] hover:border-[#06B6D4] px-3 text-[11px] font-mono font-bold text-[#06B6D4] transition shrink-0"
-                  >
-                    Same Hours Mon–Sun (No Friday Break)
-                  </button>
-                </div>
-
-                {/* Monday - Thursday */}
-                <div className="rounded-xl border border-[#30363D] bg-[#0D1117] p-4 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-bold text-[#F0F6FC]">{ui.monThuLabel}</span>
-                    <label className="inline-flex items-center gap-2 text-xs font-mono text-[#8B949E] cursor-pointer min-h-[48px]">
-                      <input
-                        type="checkbox"
-                        checked={!salonHours.monThuClosed}
-                        onChange={(e) =>
-                          setSalonHours((prev) => ({ ...prev, monThuClosed: !e.target.checked }))
-                        }
-                        className="size-4 accent-[#06B6D4]"
-                      />
-                      <span>{salonHours.monThuClosed ? ui.closedLabel : ui.openLabel}</span>
-                    </label>
-                  </div>
-                  {!salonHours.monThuClosed && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <label className="space-y-1 block">
-                        <span className="text-[11px] font-mono text-[#8B949E]">
-                          {ui.openingTimeLabel}
-                        </span>
-                        <input
-                          type="text"
-                          dir="ltr"
-                          value={salonHours.monThuOpen}
-                          onChange={(e) =>
-                            setSalonHours((prev) => ({ ...prev, monThuOpen: e.target.value }))
-                          }
-                          className="w-full min-h-[48px] rounded-xl border border-[#30363D] bg-[#161B22] px-3 py-2 text-sm text-left [unicode-bidi:isolate] font-mono text-[#F0F6FC]"
-                        />
-                      </label>
-                      <label className="space-y-1 block">
-                        <span className="text-[11px] font-mono text-[#8B949E]">
-                          {ui.closingTimeLabel}
-                        </span>
-                        <input
-                          type="text"
-                          dir="ltr"
-                          value={salonHours.monThuClose}
-                          onChange={(e) =>
-                            setSalonHours((prev) => ({ ...prev, monThuClose: e.target.value }))
-                          }
-                          className="w-full min-h-[48px] rounded-xl border border-[#30363D] bg-[#161B22] px-3 py-2 text-sm text-left [unicode-bidi:isolate] font-mono text-[#F0F6FC]"
-                        />
-                      </label>
-                    </div>
-                  )}
-                </div>
-
-                {/* Friday */}
-                <div className="rounded-xl border border-[#9E6A03] bg-[#0D1117] p-4 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-bold text-[#D29922]">{ui.fridayLabel}</span>
-                    <label className="inline-flex items-center gap-2 text-xs font-mono text-[#8B949E] cursor-pointer min-h-[48px]">
-                      <input
-                        type="checkbox"
-                        checked={!salonHours.fridayClosed}
-                        onChange={(e) =>
-                          setSalonHours((prev) => ({ ...prev, fridayClosed: !e.target.checked }))
-                        }
-                        className="size-4 accent-[#D29922]"
-                      />
-                      <span>{salonHours.fridayClosed ? ui.closedLabel : ui.openLabel}</span>
-                    </label>
-                  </div>
-                  {!salonHours.fridayClosed && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                      <label className="space-y-1 block">
-                        <span className="text-[11px] font-mono text-[#8B949E]">
-                          {ui.openShortLabel}
-                        </span>
-                        <input
-                          type="text"
-                          dir="ltr"
-                          value={salonHours.fridayOpen}
-                          onChange={(e) =>
-                            setSalonHours((prev) => ({ ...prev, fridayOpen: e.target.value }))
-                          }
-                          className="w-full min-h-[48px] rounded-xl border border-[#30363D] bg-[#161B22] px-3 py-2 text-sm text-left [unicode-bidi:isolate] font-mono text-[#F0F6FC]"
-                        />
-                      </label>
-                      <label className="space-y-1 block">
-                        <span className="text-[11px] font-mono text-[#8B949E]">
-                          {ui.closeShortLabel}
-                        </span>
-                        <input
-                          type="text"
-                          dir="ltr"
-                          value={salonHours.fridayClose}
-                          onChange={(e) =>
-                            setSalonHours((prev) => ({ ...prev, fridayClose: e.target.value }))
-                          }
-                          className="w-full min-h-[48px] rounded-xl border border-[#30363D] bg-[#161B22] px-3 py-2 text-sm text-left [unicode-bidi:isolate] font-mono text-[#F0F6FC]"
-                        />
-                      </label>
-                      <label className="space-y-1 block">
-                        <span className="text-[11px] font-mono text-[#D29922]">
-                          {ui.prayerBreakStartLabel}
-                        </span>
-                        <input
-                          type="text"
-                          dir="ltr"
-                          value={salonHours.fridayBreakStart}
-                          onChange={(e) =>
-                            setSalonHours((prev) => ({
-                              ...prev,
-                              fridayBreakStart: e.target.value,
-                            }))
-                          }
-                          className="w-full min-h-[48px] rounded-xl border border-[#30363D] bg-[#161B22] px-3 py-2 text-sm text-left [unicode-bidi:isolate] font-mono text-[#D29922]"
-                        />
-                      </label>
-                      <label className="space-y-1 block">
-                        <span className="text-[11px] font-mono text-[#D29922]">
-                          {ui.prayerBreakEndLabel}
-                        </span>
-                        <input
-                          type="text"
-                          dir="ltr"
-                          value={salonHours.fridayBreakEnd}
-                          onChange={(e) =>
-                            setSalonHours((prev) => ({
-                              ...prev,
-                              fridayBreakEnd: e.target.value,
-                            }))
-                          }
-                          className="w-full min-h-[48px] rounded-xl border border-[#30363D] bg-[#161B22] px-3 py-2 text-sm text-left [unicode-bidi:isolate] font-mono text-[#D29922]"
-                        />
-                      </label>
-                    </div>
-                  )}
-                </div>
-
-                {/* Saturday & Sunday */}
-                <div className="rounded-xl border border-[#30363D] bg-[#0D1117] p-4 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-bold text-[#F0F6FC]">{ui.satSunLabel}</span>
-                    <label className="inline-flex items-center gap-2 text-xs font-mono text-[#8B949E] cursor-pointer min-h-[48px]">
-                      <input
-                        type="checkbox"
-                        checked={!salonHours.satSunClosed}
-                        onChange={(e) =>
-                          setSalonHours((prev) => ({ ...prev, satSunClosed: !e.target.checked }))
-                        }
-                        className="size-4 accent-[#3FB950]"
-                      />
-                      <span>{salonHours.satSunClosed ? ui.closedLabel : ui.openLabel}</span>
-                    </label>
-                  </div>
-                  {!salonHours.satSunClosed && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <label className="space-y-1 block">
-                        <span className="text-[11px] font-mono text-[#8B949E]">
-                          {ui.openingTimeLabel}
-                        </span>
-                        <input
-                          type="text"
-                          dir="ltr"
-                          value={salonHours.satSunOpen}
-                          onChange={(e) =>
-                            setSalonHours((prev) => ({ ...prev, satSunOpen: e.target.value }))
-                          }
-                          className="w-full min-h-[48px] rounded-xl border border-[#30363D] bg-[#161B22] px-3 py-2 text-sm text-left [unicode-bidi:isolate] font-mono text-[#F0F6FC]"
-                        />
-                      </label>
-                      <label className="space-y-1 block">
-                        <span className="text-[11px] font-mono text-[#8B949E]">
-                          {ui.closingTimeLabel}
-                        </span>
-                        <input
-                          type="text"
-                          dir="ltr"
-                          value={salonHours.satSunClose}
-                          onChange={(e) =>
-                            setSalonHours((prev) => ({ ...prev, satSunClose: e.target.value }))
-                          }
-                          className="w-full min-h-[48px] rounded-xl border border-[#30363D] bg-[#161B22] px-3 py-2 text-sm text-left [unicode-bidi:isolate] font-mono text-[#F0F6FC]"
-                        />
-                      </label>
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex justify-end">
-                  <button
-                    type="submit"
-                    className="min-h-[48px] rounded-xl bg-[#06B6D4] hover:bg-[#22D3EE] text-[#0D1117] px-6 py-2.5 text-xs font-mono font-black uppercase transition flex items-center gap-2"
-                  >
-                    <Save className="size-4" />
-                    <span>{ui.saveHoursBtn}</span>
-                  </button>
-                </div>
-              </form>
+              <SalonScheduleEditor
+                value={salonHours}
+                onChange={(next) =>
+                  setSalonHours({
+                    ...next,
+                    monThuClosed: Boolean(next.monThuClosed),
+                    fridayBreakStart: next.fridayBreakStart ?? '',
+                    fridayBreakEnd: next.fridayBreakEnd ?? '',
+                    fridayClosed: Boolean(next.fridayClosed),
+                    satSunClosed: Boolean(next.satSunClosed),
+                  })
+                }
+                onSave={handleSaveSalonHours}
+                saving={isSavingSalonHours}
+                saveLabel={ui.saveHoursBtn}
+                description={ui.salonHoursDesc}
+                todayDate={initialLeaveDate}
+              />
             </PortalCard>
           )}
 
