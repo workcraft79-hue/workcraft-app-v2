@@ -30,6 +30,8 @@ import type {
   CustomerAvailabilityResponse,
   CustomerExperienceConfig,
   CustomerFlowBookingResponse,
+  MyAppointmentSummary,
+  MyAppointmentsResponse,
   SalonDeal,
 } from '../types/concierge';
 import { LOGO_URL } from '../data/portalData';
@@ -930,6 +932,16 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
     'BOOK' | 'SERVICES' | 'HOURS' | 'DEALS'
   >('BOOK');
 
+  // Secure "My Appointments" entry state (verified customer session or signed booking link)
+  const [myApptsOpen, setMyApptsOpen] = useState(false);
+  const [myApptsLoading, setMyApptsLoading] = useState(false);
+  const [myApptsError, setMyApptsError] = useState<string | null>(null);
+  const [myApptsList, setMyApptsList] = useState<MyAppointmentSummary[]>([]);
+  const [myApptsLoadedOnce, setMyApptsLoadedOnce] = useState(false);
+  const [myApptsAuthenticated, setMyApptsAuthenticated] = useState<boolean>(false);
+  const [bookingLinkInput, setBookingLinkInput] = useState('');
+  const [bookingLinkError, setBookingLinkError] = useState<string | null>(null);
+
   // PWA Install App prompt capture
   const deferredInstallPromptRef = useRef<BeforeInstallPromptEvent | null>(null);
   const [canNativeInstall, setCanNativeInstall] = useState(false);
@@ -1016,7 +1028,7 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
     if (cToken) params.set('c', cToken);
     fetch(
       `/api/public/salons/${encodeURIComponent(effectiveSalonCode)}/customer-experience?${params.toString()}`,
-      { credentials: 'include' }
+      { credentials: 'include', cache: 'no-store' }
     )
       .then(async (res) => {
         const raw = await res.text();
@@ -1085,6 +1097,77 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
       cancelled = true;
     };
   }, [effectiveSalonCode, selectedDealId, cToken, configReloadTick]);
+
+  // Refresh public schedule/availability automatically whenever a customer switches back to this tab on mobile.
+  useEffect(() => {
+    if (isDemo || !effectiveSalonCode) return;
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        setConfigReloadTick((t) => t + 1);
+        setAvailabilityReloadTick((t) => t + 1);
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [isDemo, effectiveSalonCode]);
+
+  const handleLoadMyAppointments = async () => {
+    if (myApptsOpen && myApptsLoadedOnce) {
+      setMyApptsOpen(false);
+      return;
+    }
+    setMyApptsOpen(true);
+    setMyApptsLoading(true);
+    setMyApptsError(null);
+    try {
+      const params = new URLSearchParams();
+      if (cToken) params.set('c', cToken);
+      const query = params.toString() ? `?${params.toString()}` : '';
+      const res = await fetch(
+        `/api/public/salons/${encodeURIComponent(effectiveSalonCode)}/my-appointments${query}`,
+        { credentials: 'include', cache: 'no-store' }
+      );
+      const data = (await res.json()) as MyAppointmentsResponse & { error?: string };
+      if (res.status === 401 || !data.authenticated) {
+        setMyApptsAuthenticated(false);
+        setMyApptsList([]);
+        setMyApptsLoadedOnce(true);
+        return;
+      }
+      if (!res.ok || !data.ok) {
+        setMyApptsError(data.error || 'Could not load your appointments.');
+        return;
+      }
+      setMyApptsAuthenticated(true);
+      setMyApptsList(Array.isArray(data.appointments) ? data.appointments : []);
+      setMyApptsLoadedOnce(true);
+    } catch {
+      setMyApptsError('Unable to reach server. Please try again.');
+    } finally {
+      setMyApptsLoading(false);
+    }
+  };
+
+  const handleOpenBookingByLink = () => {
+    const raw = bookingLinkInput.trim();
+    if (!raw) {
+      setBookingLinkError('Paste your booking management link or token.');
+      return;
+    }
+    const token = raw.includes('/b/')
+      ? raw.split('/b/')[1].split(/[?#]/)[0].trim()
+      : raw.replace(/[^A-Za-z0-9._-]/g, '');
+    if (!token || token.length < 16) {
+      setBookingLinkError('Invalid booking link or token format.');
+      return;
+    }
+    setBookingLinkError(null);
+    window.location.assign(`/b/${encodeURIComponent(token)}`);
+  };
 
   const activeDeal: SalonDeal | null = useMemo(() => {
     if (!config || !selectedDealId) return null;
@@ -1167,7 +1250,8 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
       if (demoBusyTimeSlot) params.set('demoBusyTimeSlot', demoBusyTimeSlot);
     }
     fetch(
-      `/api/public/salons/${encodeURIComponent(effectiveSalonCode)}/availability?${params.toString()}`
+      `/api/public/salons/${encodeURIComponent(effectiveSalonCode)}/availability?${params.toString()}`,
+      { cache: 'no-store' }
     )
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
       .then((data: CustomerAvailabilityResponse) => {
@@ -1960,7 +2044,6 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                     );
                   })()}
                 </div>
-
                 {confirmedResult.appliedDeal && (
                   <div className="rounded-xl bg-[#0D1117] border border-[#30363D] px-3 py-2 text-xs flex items-center justify-between">
                     <span className="text-[#3FB950] font-semibold">
@@ -2332,6 +2415,114 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                     </div>
                   </div>
 
+                  {/* My Appointments Entry Point — placed directly under welcome heading/phrase and above Rebook Last Visit */}
+                  {!isDemo && (
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleLoadMyAppointments()}
+                        className="w-full min-h-[42px] rounded-xl border border-[#30363D] bg-[#0D1117] hover:border-[#06B6D4] px-3 py-2 text-xs font-bold text-[#F0F6FC] flex items-center justify-center gap-2 transition"
+                      >
+                        <Calendar className="size-3.5 text-[#06B6D4] shrink-0" />
+                        <span>
+                          {activeLang === 'ur'
+                            ? 'میری اپائنٹمنٹس'
+                            : activeLang === 'ar'
+                            ? 'مواعيدي'
+                            : 'My Appointments'}
+                        </span>
+                      </button>
+
+                      {myApptsOpen && (
+                        <div className="rounded-xl border border-[#30363D] bg-[#0D1117] p-3 space-y-2">
+                          {myApptsLoading ? (
+                            <p className="text-xs text-[#8B949E]">Loading your appointments...</p>
+                          ) : myApptsError ? (
+                            <p className="text-xs text-[#F85149]">{myApptsError}</p>
+                          ) : !myApptsAuthenticated ? (
+                            <div className="space-y-2">
+                              <p className="text-[11px] text-[#8B949E]">
+                                Paste your private booking link to open, reschedule, or cancel an appointment.
+                              </p>
+                              <div className="flex gap-2">
+                                <input
+                                  type="text"
+                                  dir="ltr"
+                                  value={bookingLinkInput}
+                                  onChange={(e) => setBookingLinkInput(e.target.value)}
+                                  placeholder="/b/..."
+                                  className="flex-1 min-h-[36px] rounded-lg border border-[#30363D] bg-[#161B22] px-2.5 text-xs font-mono text-[#F0F6FC]"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={handleOpenBookingByLink}
+                                  className="min-h-[36px] rounded-lg bg-[#06B6D4] px-3 text-xs font-bold text-[#0D1117]"
+                                >
+                                  Open
+                                </button>
+                              </div>
+                              {bookingLinkError && (
+                                <p className="text-[11px] text-[#F85149]">{bookingLinkError}</p>
+                              )}
+                            </div>
+                          ) : myApptsList.length === 0 ? (
+                            <p className="text-xs text-[#8B949E]">
+                              You have no appointments yet at this salon.
+                            </p>
+                          ) : (
+                            <div className="space-y-2">
+                              {myApptsList.map((appt) => (
+                                <div
+                                  key={appt.bookingId}
+                                  className="rounded-lg border border-[#21262D] bg-[#161B22] p-2.5 space-y-1.5 text-xs"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="font-bold text-[#F0F6FC] truncate">
+                                      {appt.service}
+                                    </span>
+                                    <span
+                                      className={`rounded px-1.5 py-0.5 text-[10px] font-mono font-bold shrink-0 ${
+                                        appt.status === 'CONFIRMED'
+                                          ? 'bg-[#0D3822] text-[#3FB950]'
+                                          : appt.status === 'CANCELED'
+                                          ? 'bg-[#3D1517] text-[#F85149]'
+                                          : 'bg-[#21262D] text-[#C9D1D9]'
+                                      }`}
+                                    >
+                                      {appt.status}
+                                    </span>
+                                  </div>
+                                  <p dir="ltr" className="text-[11px] font-mono text-[#8B949E]">
+                                    {appt.appointmentDate} · {appt.timeSlot} · {appt.barberName}
+                                  </p>
+                                  <div className="flex items-center justify-between gap-2 pt-1">
+                                    <span dir="ltr" className="font-mono text-[11px] text-[#06B6D4]">
+                                      {appt.currencySymbol}
+                                      {appt.totalPrice.toLocaleString()}
+                                    </span>
+                                    {appt.canManage && appt.bookingManagementPath ? (
+                                      <a
+                                        href={appt.bookingManagementPath}
+                                        className="min-h-[30px] rounded-md bg-[#06B6D4] hover:bg-[#0891B2] px-2.5 text-[11px] font-bold text-[#0D1117] inline-flex items-center gap-1"
+                                      >
+                                        <ExternalLink className="size-3" />
+                                        <span>Open / Reschedule / Cancel</span>
+                                      </a>
+                                    ) : (
+                                      <span className="text-[10px] font-mono text-[#6E7681]">
+                                        Ref: {appt.bookingRef}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {/* 4 Interactive Web Buttons */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {(
@@ -2392,30 +2583,91 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                   {activeMenuPanel === 'HOURS' && (
                     <div className="rounded-xl border border-[#30363D] bg-[#0D1117] p-3 space-y-2.5 text-xs">
                       <div className="space-y-1 text-[#C9D1D9]">
-                        <p className="flex items-center justify-between">
-                          <span className="text-[#8B949E]">Mon–Thu:</span>
-                          <span dir="ltr" className="font-mono">
-                            {config.operatingHours.monThuClosed
-                              ? 'Closed'
-                              : `${config.operatingHours.monThuOpen} – ${config.operatingHours.monThuClose}`}
-                          </span>
-                        </p>
-                        <p className="flex items-center justify-between">
-                          <span className="text-[#8B949E]">Friday:</span>
-                          <span dir="ltr" className="font-mono">
-                            {config.operatingHours.fridayClosed
-                              ? 'Closed'
-                              : `${config.operatingHours.fridayOpen} – ${config.operatingHours.fridayClose}`}
-                          </span>
-                        </p>
-                        <p className="flex items-center justify-between">
-                          <span className="text-[#8B949E]">Sat–Sun:</span>
-                          <span dir="ltr" className="font-mono">
-                            {config.operatingHours.satSunClosed
-                              ? 'Closed'
-                              : `${config.operatingHours.satSunOpen} – ${config.operatingHours.satSunClose}`}
-                          </span>
-                        </p>
+                        {config.operatingHours.weeklyHours ? (
+                          (
+                            [
+                              ['mon', 'Monday'],
+                              ['tue', 'Tuesday'],
+                              ['wed', 'Wednesday'],
+                              ['thu', 'Thursday'],
+                              ['fri', 'Friday'],
+                              ['sat', 'Saturday'],
+                              ['sun', 'Sunday'],
+                            ] as const
+                          ).map(([key, label]) => {
+                            const dayCfg = config.operatingHours.weeklyHours?.[key];
+                            if (!dayCfg) return null;
+                            return (
+                              <p key={key} className="flex items-center justify-between">
+                                <span className="text-[#8B949E]">{label}:</span>
+                                <span dir="ltr" className="font-mono">
+                                  {dayCfg.closed ? 'Closed' : `${dayCfg.open} – ${dayCfg.close}`}
+                                </span>
+                              </p>
+                            );
+                          })
+                        ) : (
+                          <>
+                            <p className="flex items-center justify-between">
+                              <span className="text-[#8B949E]">Mon–Thu:</span>
+                              <span dir="ltr" className="font-mono">
+                                {config.operatingHours.monThuClosed
+                                  ? 'Closed'
+                                  : `${config.operatingHours.monThuOpen} – ${config.operatingHours.monThuClose}`}
+                              </span>
+                            </p>
+                            <p className="flex items-center justify-between">
+                              <span className="text-[#8B949E]">Friday:</span>
+                              <span dir="ltr" className="font-mono">
+                                {config.operatingHours.fridayClosed
+                                  ? 'Closed'
+                                  : `${config.operatingHours.fridayOpen} – ${config.operatingHours.fridayClose}`}
+                              </span>
+                            </p>
+                            <p className="flex items-center justify-between">
+                              <span className="text-[#8B949E]">Sat–Sun:</span>
+                              <span dir="ltr" className="font-mono">
+                                {config.operatingHours.satSunClosed
+                                  ? 'Closed'
+                                  : `${config.operatingHours.satSunOpen} – ${config.operatingHours.satSunClose}`}
+                              </span>
+                            </p>
+                          </>
+                        )}
+                        {config.operatingHours.fridayBreakStart &&
+                          config.operatingHours.fridayBreakEnd && (
+                            <p className="flex items-center justify-between text-[#D29922] pt-1">
+                              <span>Friday Break:</span>
+                              <span dir="ltr" className="font-mono">
+                                {config.operatingHours.fridayBreakStart} – {config.operatingHours.fridayBreakEnd}
+                              </span>
+                            </p>
+                          )}
+                        {Array.isArray(config.operatingHours.breaks) &&
+                          config.operatingHours.breaks
+                            .filter((b) => b.enabled !== false)
+                            .map((brk) => (
+                              <p key={brk.id} className="flex items-center justify-between text-[#D29922]">
+                                <span>{brk.label}:</span>
+                                <span dir="ltr" className="font-mono">
+                                  {brk.start} – {brk.end}
+                                </span>
+                              </p>
+                            ))}
+                        {Array.isArray(config.operatingHours.temporaryClosures) &&
+                          config.operatingHours.temporaryClosures.length > 0 && (
+                            <div className="border-t border-[#21262D] pt-1.5 space-y-1">
+                              {config.operatingHours.temporaryClosures.map((cls) => (
+                                <p key={cls.id} className="text-[11px] text-[#F85149]">
+                                  Closed {cls.startDate === cls.endDate ? cls.startDate : `${cls.startDate} to ${cls.endDate}`}
+                                  {!cls.fullDay && cls.startTime && cls.endTime
+                                    ? ` (${cls.startTime}–${cls.endTime})`
+                                    : ''}
+                                  : {cls.reason}
+                                </p>
+                              ))}
+                            </div>
+                          )}
                       </div>
                       <div className="border-t border-[#21262D] pt-2 space-y-2">
                         <p className="text-[#F0F6FC]">{config.address}</p>
@@ -2504,6 +2756,47 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                     <p className="text-[11px] text-[#8B949E] leading-snug mt-0.5">
                       {copy.firstTimeSubtitle}
                     </p>
+                    <button
+                      type="button"
+                      onClick={() => setMyApptsOpen((prev) => !prev)}
+                      className="mt-2 inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#06B6D4] hover:underline"
+                    >
+                      <Calendar className="size-3.5" />
+                      <span>
+                        {activeLang === 'ur'
+                          ? 'میری اپائنٹمنٹس'
+                          : activeLang === 'ar'
+                          ? 'مواعيدي'
+                          : 'My Appointments'}
+                      </span>
+                    </button>
+                    {myApptsOpen && (
+                      <div className="mt-2 rounded-lg border border-[#30363D] bg-[#0D1117] p-2.5 space-y-2">
+                        <p className="text-[11px] text-[#8B949E]">
+                          Paste your private booking link to open, reschedule, or cancel an appointment.
+                        </p>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            dir="ltr"
+                            value={bookingLinkInput}
+                            onChange={(e) => setBookingLinkInput(e.target.value)}
+                            placeholder="/b/..."
+                            className="flex-1 min-h-[34px] rounded-lg border border-[#30363D] bg-[#161B22] px-2.5 text-xs font-mono text-[#F0F6FC]"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleOpenBookingByLink}
+                            className="min-h-[34px] rounded-lg bg-[#06B6D4] px-3 text-xs font-bold text-[#0D1117]"
+                          >
+                            Open
+                          </button>
+                        </div>
+                        {bookingLinkError && (
+                          <p className="text-[11px] text-[#F85149]">{bookingLinkError}</p>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <div className="space-y-2.5">
                     <input
@@ -2817,6 +3110,20 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
                         {availability.fridayBreakText}
                       </p>
                     )}
+                    {Array.isArray(availability?.activeBreaks) &&
+                      availability.activeBreaks
+                        .filter((b) => !availability.fridayBreakText?.includes(b.start))
+                        .map((brk, idx) => (
+                          <p key={`${brk.label}-${idx}`} className="text-[11px] font-mono text-[#D29922]">
+                            {brk.label}: {brk.start} – {brk.end}
+                          </p>
+                        ))}
+                    {Array.isArray(availability?.temporaryClosures) &&
+                      availability.temporaryClosures.map((cls, idx) => (
+                        <p key={`${cls.reason}-${idx}`} className="text-[11px] font-mono text-[#F85149]">
+                          Temporary closure{!cls.fullDay && cls.startTime && cls.endTime ? ` (${cls.startTime} – ${cls.endTime})` : ''}: {cls.reason}
+                        </p>
+                      ))}
                   </section>
                 )}
 
