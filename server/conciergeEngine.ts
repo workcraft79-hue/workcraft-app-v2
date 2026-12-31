@@ -20,15 +20,21 @@ import type {
   CustomerMenuActionId,
   CustomerSlotAvailability,
   CustomerWelcomeMenuResponse,
+  DayOperatingHours,
   DealDiscountType,
   LanguageMenuOption,
   MonthlyUsageMeter,
+  MyAppointmentSummary,
+  MyAppointmentsResponse,
+  OffHoursAnnouncementEvent,
+  OffHoursAnnouncementsResponse,
   OwnerInterventionAlert,
   PublicDealPageResponse,
   RetentionOpportunityItem,
   RetentionSettings,
   ReturningClientSnapshot,
   SalonBillingStatus,
+  SalonBreakWindow,
   SalonCategory,
   SalonConciergeStateResponse,
   SalonDeal,
@@ -36,9 +42,11 @@ import type {
   SalonPackageTier,
   SalonRegionCode,
   SalonServiceRate,
+  SalonTemporaryClosure,
   ServicePackagePass,
   StylistLeaveRecord,
   WalkInQueueItem,
+  WeekdayKey,
   WhatsAppMessageLog,
 } from '../src/types/concierge.js';
 import { kvGetJson, kvSetJson } from './kvBridge.js';
@@ -66,6 +74,8 @@ import {
   findSalonByPublicCodeInPostgres,
   getBookingByAccessTokenFromPostgres,
   isPostgresConfigured,
+  listBookingsForVerifiedClientFromPostgres,
+  listRecentOffHoursAuditEventsFromPostgres,
   listSalonBookingsFromPostgres,
   persistPostgresSnapshotMirror,
   recordBookingInPostgres,
@@ -1403,7 +1413,8 @@ function appendBookingAudit(
 
 async function syncSalonSettingsToPostgres(
   settings: RetentionSettings,
-  actor: PgActorContext
+  actor: PgActorContext,
+  options?: { strict?: boolean }
 ): Promise<void> {
   const normalized = validatePgActorContext(actor);
   if (normalized.role === 'PUBLIC_FLOW') {
@@ -1444,7 +1455,8 @@ async function syncSalonSettingsToPostgres(
       googleReviewUrl: settings.googleReviewUrl,
       operatingHours: settings.operatingHours ? { ...settings.operatingHours } : undefined,
     },
-    actor
+    actor,
+    options
   );
 }
 
@@ -2190,19 +2202,7 @@ export async function updateRetentionSettings(
   }
 
   const cleanOperatingHours: SalonOperatingHours | undefined = patch.operatingHours
-    ? {
-        monThuOpen: sanitizePlainText(patch.operatingHours.monThuOpen, 20) || current.operatingHours?.monThuOpen || '11:00 AM',
-        monThuClose: sanitizePlainText(patch.operatingHours.monThuClose, 20) || current.operatingHours?.monThuClose || '11:00 PM',
-        monThuClosed: Boolean(patch.operatingHours.monThuClosed),
-        fridayOpen: sanitizePlainText(patch.operatingHours.fridayOpen, 20) || current.operatingHours?.fridayOpen || '11:00 AM',
-        fridayClose: sanitizePlainText(patch.operatingHours.fridayClose, 20) || current.operatingHours?.fridayClose || '11:30 PM',
-        fridayBreakStart: sanitizePlainText(patch.operatingHours.fridayBreakStart, 20) || current.operatingHours?.fridayBreakStart || '01:00 PM',
-        fridayBreakEnd: sanitizePlainText(patch.operatingHours.fridayBreakEnd, 20) || current.operatingHours?.fridayBreakEnd || '02:30 PM',
-        fridayClosed: Boolean(patch.operatingHours.fridayClosed),
-        satSunOpen: sanitizePlainText(patch.operatingHours.satSunOpen, 20) || current.operatingHours?.satSunOpen || '10:30 AM',
-        satSunClose: sanitizePlainText(patch.operatingHours.satSunClose, 20) || current.operatingHours?.satSunClose || '11:30 PM',
-        satSunClosed: Boolean(patch.operatingHours.satSunClosed),
-      }
+    ? validateAndNormalizeOperatingHours(patch.operatingHours, current.operatingHours)
     : current.operatingHours;
 
   const nextAddress =
@@ -2241,11 +2241,11 @@ export async function updateRetentionSettings(
         : current.publicWhatsappPhone,
     whatsappPhone: patch.whatsappPhone !== undefined ? sanitizePhone(patch.whatsappPhone) || current.whatsappPhone : current.whatsappPhone,
     whatsappAddonEnabled:
-      patch.whatsappAddonEnabled !== undefined
+      normalizedActor.role === 'FOUNDER' && patch.whatsappAddonEnabled !== undefined
         ? Boolean(patch.whatsappAddonEnabled)
         : current.whatsappAddonEnabled,
     metaPhoneNumberId:
-      patch.metaPhoneNumberId !== undefined
+      normalizedActor.role === 'FOUNDER' && patch.metaPhoneNumberId !== undefined
         ? sanitizePlainText(patch.metaPhoneNumberId, 64)
         : current.metaPhoneNumberId,
     timezoneIana:
@@ -2257,7 +2257,8 @@ export async function updateRetentionSettings(
       patch.regionConfirmedByOwner !== undefined
         ? Boolean(patch.regionConfirmedByOwner)
         : current.regionConfirmedByOwner,
-    packageTier: validTier || current.packageTier,
+    packageTier:
+      normalizedActor.role === 'FOUNDER' && validTier ? validTier : current.packageTier,
     salonCategory: cleanCategory || current.salonCategory || inferSalonCategory(current.salonName, salonId),
     enabledServices: cleanServices && cleanServices.length > 0 ? cleanServices : current.enabledServices,
     address: nextAddress,
@@ -2348,7 +2349,7 @@ export async function updateRetentionSettings(
     updated.currencySymbol = regionMeta.currencySymbol;
   }
   store.settingsBySalon[salonId] = updated;
-  await syncSalonSettingsToPostgres(updated, actor);
+  await syncSalonSettingsToPostgres(updated, actor, { strict: true });
   if (cleanServices && cleanServices.length > 0) {
     await syncSalonServicesInPostgres(
       salonId,
@@ -3464,25 +3465,23 @@ export async function rescheduleAppointmentByOwner(
   if (!appt) {
     return { statusCode: 404, ok: false, error: 'Appointment not found for this salon.' };
   }
-  if (appt.status === 'COMPLETED' || appt.status === 'CANCELED') {
+  if (appt.status === 'COMPLETED' || appt.status === 'CANCELED' || appt.status === 'NO_SHOW') {
     return {
       statusCode: 409,
       ok: false,
-      error: 'Completed or canceled appointments cannot be rescheduled.',
+      error: 'Completed, canceled, or no-show appointments cannot be rescheduled.',
     };
   }
 
   const targetBarber = requestedBarber || appt.barberName;
-  const prevStatus = appt.status;
-  appt.status = 'CANCELED';
   const avail = evaluateAvailabilityFromSnapshot({
     salonId,
     date: cleanDate,
     exactDurationMins: appt.durationMins || 35,
     serviceIds: appt.serviceIds,
+    excludeBookingId: appt.id,
     snapshot: null,
   });
-  appt.status = prevStatus;
 
   if (!avail.isOpen) {
     return {
@@ -5351,14 +5350,33 @@ export function createSalonDeal(
       'video/webm': '.webm',
       'video/quicktime': '.mov',
     };
-    const rawMime = (input.videoMimeType || 'video/mp4').toLowerCase().split(';')[0].trim();
-    const ext = allowedMimeMap[rawMime] || '.mp4';
+    const rawMime = (input.videoMimeType || '').toLowerCase().split(';')[0].trim();
+    const ext = allowedMimeMap[rawMime];
+    if (!ext) {
+      throw new Error('Unsupported video format. Please upload an MP4, WebM, or MOV video.');
+    }
+    const buf = input.videoBuffer;
+    const isMp4OrMov = buf.length >= 12 && buf.subarray(4, 8).toString('ascii') === 'ftyp';
+    const isWebm =
+      buf.length >= 4 &&
+      buf[0] === 0x1a &&
+      buf[1] === 0x45 &&
+      buf[2] === 0xdf &&
+      buf[3] === 0xa3;
+    if ((ext === '.mp4' || ext === '.mov') ? !isMp4OrMov : !isWebm) {
+      throw new Error('Uploaded file content does not match a valid MP4, WebM, or MOV video.');
+    }
     if (!fs.existsSync(DEAL_VIDEO_DIR)) {
       fs.mkdirSync(DEAL_VIDEO_DIR, { recursive: true });
     }
     videoFileName = `${dealId}${ext}`.replace(/[^a-zA-Z0-9._-]/g, '');
-    videoMimeType = allowedMimeMap[rawMime] ? rawMime : 'video/mp4';
-    fs.writeFileSync(path.join(DEAL_VIDEO_DIR, videoFileName), input.videoBuffer);
+    videoMimeType = rawMime;
+    const resolvedTarget = path.resolve(DEAL_VIDEO_DIR, videoFileName);
+    const resolvedBase = path.resolve(DEAL_VIDEO_DIR) + path.sep;
+    if (!resolvedTarget.startsWith(resolvedBase)) {
+      throw new Error('Invalid video file path.');
+    }
+    fs.writeFileSync(resolvedTarget, buf);
     videoUrl = `/api/public/deal-videos/${encodeURIComponent(videoFileName)}`;
   }
 
@@ -5409,7 +5427,9 @@ export function getDealVideoFileInfo(
   runDealExpiryAndVideoRetentionCron();
   const safeName = path.basename(fileName || '');
   if (!safeName || safeName.includes('..')) return null;
-  const fullPath = path.join(DEAL_VIDEO_DIR, safeName);
+  const resolvedBase = path.resolve(DEAL_VIDEO_DIR) + path.sep;
+  const fullPath = path.resolve(DEAL_VIDEO_DIR, safeName);
+  if (!fullPath.startsWith(resolvedBase)) return null;
   if (!fs.existsSync(fullPath)) return null;
   const ext = path.extname(safeName).toLowerCase();
   const mimeType =
@@ -5463,6 +5483,270 @@ export function getPublicDealPayload(
   };
 }
 
+const WEEKDAY_KEYS: WeekdayKey[] = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+const ORDERED_WEEKDAYS: WeekdayKey[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+const WEEKDAY_LABELS: Record<WeekdayKey, string> = {
+  mon: 'Monday',
+  tue: 'Tuesday',
+  wed: 'Wednesday',
+  thu: 'Thursday',
+  fri: 'Friday',
+  sat: 'Saturday',
+  sun: 'Sunday',
+};
+
+function sanitizeBreakList(raw: unknown): SalonBreakWindow[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: SalonBreakWindow[] = [];
+  for (let i = 0; i < Math.min(raw.length, 24); i++) {
+    const item = raw[i] as Record<string, unknown> | null;
+    if (!item || typeof item !== 'object') continue;
+    const start = sanitizePlainText(String(item.start || ''), 20);
+    const end = sanitizePlainText(String(item.end || ''), 20);
+    const label = sanitizePlainText(String(item.label || 'Break'), 60) || 'Break';
+    const id = sanitizePlainText(String(item.id || `brk-${i + 1}`), 64) || `brk-${i + 1}`;
+    const days = Array.isArray(item.days)
+      ? item.days
+          .map((d) => String(d).toLowerCase() as WeekdayKey)
+          .filter((d): d is WeekdayKey => ORDERED_WEEKDAYS.includes(d))
+      : undefined;
+    out.push({
+      id,
+      label,
+      days: days && days.length > 0 ? Array.from(new Set(days)) : undefined,
+      start,
+      end,
+      enabled: item.enabled !== false,
+    });
+  }
+  return out;
+}
+
+function sanitizeClosureList(raw: unknown): SalonTemporaryClosure[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: SalonTemporaryClosure[] = [];
+  for (let i = 0; i < Math.min(raw.length, 40); i++) {
+    const item = raw[i] as Record<string, unknown> | null;
+    if (!item || typeof item !== 'object') continue;
+    const startDate = sanitizePlainText(String(item.startDate || ''), 16);
+    const endDate = sanitizePlainText(String(item.endDate || startDate), 16) || startDate;
+    const reason = sanitizePlainText(String(item.reason || 'Temporary closure'), 160) || 'Temporary closure';
+    const id = sanitizePlainText(String(item.id || `cls-${i + 1}`), 64) || `cls-${i + 1}`;
+    const fullDay = item.fullDay !== false;
+    const startTime = fullDay ? undefined : sanitizePlainText(String(item.startTime || ''), 20);
+    const endTime = fullDay ? undefined : sanitizePlainText(String(item.endTime || ''), 20);
+    out.push({
+      id,
+      startDate,
+      endDate,
+      fullDay,
+      startTime,
+      endTime,
+      reason,
+    });
+  }
+  return out;
+}
+
+function sanitizeWeeklyHoursMap(
+  raw: unknown
+): Partial<Record<WeekdayKey, DayOperatingHours>> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const result: Partial<Record<WeekdayKey, DayOperatingHours>> = {};
+  for (const key of ORDERED_WEEKDAYS) {
+    const entry = obj[key] as Record<string, unknown> | undefined;
+    if (!entry || typeof entry !== 'object') continue;
+    const open = sanitizePlainText(String(entry.open || ''), 20);
+    const close = sanitizePlainText(String(entry.close || ''), 20);
+    const closed = Boolean(entry.closed);
+    result[key] = { open, close, closed };
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
+function validateAndNormalizeOperatingHours(
+  incoming: SalonOperatingHours,
+  current?: SalonOperatingHours
+): SalonOperatingHours {
+  const base = mergeOperatingHours(current);
+  const weeklyHours = incoming.weeklyHours !== undefined
+    ? sanitizeWeeklyHoursMap(incoming.weeklyHours)
+    : base.weeklyHours;
+
+  const assertValidTimeRange = (label: string, open: string, close: string, closed?: boolean) => {
+    if (closed) return;
+    const openM = parseTimeSlotToMinutes(open);
+    const rawCloseM = parseTimeSlotToMinutes(close);
+    if (openM < 0) {
+      throw new BookingLifecycleError(400, `${label}: invalid opening time "${open}".`);
+    }
+    if (rawCloseM < 0) {
+      throw new BookingLifecycleError(400, `${label}: invalid closing time "${close}".`);
+    }
+    if (openM === rawCloseM) {
+      throw new BookingLifecycleError(400, `${label}: opening and closing times cannot be identical.`);
+    }
+  };
+
+  if (weeklyHours) {
+    for (const key of ORDERED_WEEKDAYS) {
+      const dayCfg = weeklyHours[key];
+      if (!dayCfg) continue;
+      if (dayCfg.closed) continue;
+      assertValidTimeRange(WEEKDAY_LABELS[key], dayCfg.open, dayCfg.close, dayCfg.closed);
+    }
+  }
+
+  const monSource = weeklyHours?.mon;
+  const friSource = weeklyHours?.fri;
+  const satSource = weeklyHours?.sat;
+
+  const monThuOpen =
+    monSource?.open || sanitizePlainText(incoming.monThuOpen, 20) || base.monThuOpen || '11:00 AM';
+  const monThuClose =
+    monSource?.close || sanitizePlainText(incoming.monThuClose, 20) || base.monThuClose || '11:00 PM';
+  const monThuClosed =
+    weeklyHours?.mon && weeklyHours?.tue && weeklyHours?.wed && weeklyHours?.thu
+      ? Boolean(
+          weeklyHours.mon.closed &&
+            weeklyHours.tue.closed &&
+            weeklyHours.wed.closed &&
+            weeklyHours.thu.closed
+        )
+      : incoming.monThuClosed !== undefined
+        ? Boolean(incoming.monThuClosed)
+        : Boolean(base.monThuClosed);
+
+  const fridayOpen =
+    friSource?.open || sanitizePlainText(incoming.fridayOpen, 20) || base.fridayOpen || '11:00 AM';
+  const fridayClose =
+    friSource?.close || sanitizePlainText(incoming.fridayClose, 20) || base.fridayClose || '11:30 PM';
+  const fridayClosed =
+    friSource !== undefined
+      ? Boolean(friSource.closed)
+      : incoming.fridayClosed !== undefined
+        ? Boolean(incoming.fridayClosed)
+        : Boolean(base.fridayClosed);
+
+  const satSunOpen =
+    satSource?.open || sanitizePlainText(incoming.satSunOpen, 20) || base.satSunOpen || '10:30 AM';
+  const satSunClose =
+    satSource?.close || sanitizePlainText(incoming.satSunClose, 20) || base.satSunClose || '11:30 PM';
+  const satSunClosed =
+    weeklyHours?.sat && weeklyHours?.sun
+      ? Boolean(weeklyHours.sat.closed && weeklyHours.sun.closed)
+      : incoming.satSunClosed !== undefined
+        ? Boolean(incoming.satSunClosed)
+        : Boolean(base.satSunClosed);
+
+  if (!weeklyHours) {
+    assertValidTimeRange('Mon–Thu', monThuOpen, monThuClose, monThuClosed);
+    assertValidTimeRange('Friday', fridayOpen, fridayClose, fridayClosed);
+    assertValidTimeRange('Sat–Sun', satSunOpen, satSunClose, satSunClosed);
+  }
+
+  const fridayBreakStart =
+    incoming.fridayBreakStart !== undefined
+      ? sanitizePlainText(incoming.fridayBreakStart, 20)
+      : base.fridayBreakStart ?? '';
+  const fridayBreakEnd =
+    incoming.fridayBreakEnd !== undefined
+      ? sanitizePlainText(incoming.fridayBreakEnd, 20)
+      : base.fridayBreakEnd ?? '';
+
+  if ((fridayBreakStart && !fridayBreakEnd) || (!fridayBreakStart && fridayBreakEnd)) {
+    throw new BookingLifecycleError(
+      400,
+      'Friday break requires both a start time and an end time (or leave both blank).'
+    );
+  }
+  if (fridayBreakStart && fridayBreakEnd) {
+    const fbStart = parseTimeSlotToMinutes(fridayBreakStart);
+    const fbEnd = parseTimeSlotToMinutes(fridayBreakEnd);
+    if (fbStart < 0 || fbEnd < 0 || fbEnd <= fbStart) {
+      throw new BookingLifecycleError(
+        400,
+        'Friday break end time must be after its start time.'
+      );
+    }
+  }
+
+  const breaks =
+    incoming.breaks !== undefined
+      ? sanitizeBreakList(incoming.breaks) || []
+      : base.breaks;
+
+  if (breaks) {
+    for (const brk of breaks) {
+      if (brk.enabled === false) continue;
+      const bStart = parseTimeSlotToMinutes(brk.start);
+      const bEnd = parseTimeSlotToMinutes(brk.end);
+      if (bStart < 0 || bEnd < 0) {
+        throw new BookingLifecycleError(
+          400,
+          `Break "${brk.label}" has an invalid start or end time.`
+        );
+      }
+      if (bEnd === bStart) {
+        throw new BookingLifecycleError(
+          400,
+          `Break "${brk.label}" start and end time cannot be the same.`
+        );
+      }
+    }
+  }
+
+  const temporaryClosures =
+    incoming.temporaryClosures !== undefined
+      ? sanitizeClosureList(incoming.temporaryClosures) || []
+      : base.temporaryClosures;
+
+  if (temporaryClosures) {
+    for (const cls of temporaryClosures) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(cls.startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(cls.endDate)) {
+        throw new BookingLifecycleError(
+          400,
+          `Temporary closure "${cls.reason}" requires valid YYYY-MM-DD dates.`
+        );
+      }
+      if (cls.endDate < cls.startDate) {
+        throw new BookingLifecycleError(
+          400,
+          `Temporary closure "${cls.reason}": end date cannot be before start date.`
+        );
+      }
+      if (!cls.fullDay) {
+        const cStart = parseTimeSlotToMinutes(cls.startTime || '');
+        const cEnd = parseTimeSlotToMinutes(cls.endTime || '');
+        if (cStart < 0 || cEnd < 0 || cEnd <= cStart) {
+          throw new BookingLifecycleError(
+            400,
+            `Temporary closure "${cls.reason}" requires a valid time range where end is after start.`
+          );
+        }
+      }
+    }
+  }
+
+  return {
+    monThuOpen,
+    monThuClose,
+    monThuClosed,
+    fridayOpen,
+    fridayClose,
+    fridayBreakStart,
+    fridayBreakEnd,
+    fridayClosed,
+    satSunOpen,
+    satSunClose,
+    satSunClosed,
+    ...(weeklyHours ? { weeklyHours } : {}),
+    ...(breaks !== undefined ? { breaks } : {}),
+    ...(temporaryClosures !== undefined ? { temporaryClosures } : {}),
+  };
+}
+
 function mergeOperatingHours(
   baseHours: SalonOperatingHours | undefined,
   overrideHours?: Record<string, unknown> | null
@@ -5478,22 +5762,43 @@ function mergeOperatingHours(
     const val = overrideHours[key];
     return typeof val === 'string' && val.trim().length > 0 ? val.trim() : fallback;
   };
+  // Explicit empty string means the owner cleared the break window (do NOT restore default).
+  const pickNullableStr = (key: keyof SalonOperatingHours, fallback: string) => {
+    const val = overrideHours[key];
+    return typeof val === 'string' ? val.trim() : fallback;
+  };
   const pickBool = (key: keyof SalonOperatingHours, fallback: boolean) => {
     const val = overrideHours[key];
     return typeof val === 'boolean' ? val : fallback;
   };
+  const mergedWeekly =
+    overrideHours.weeklyHours !== undefined
+      ? sanitizeWeeklyHoursMap(overrideHours.weeklyHours)
+      : base.weeklyHours;
+  const mergedBreaks =
+    overrideHours.breaks !== undefined
+      ? sanitizeBreakList(overrideHours.breaks) || []
+      : base.breaks;
+  const mergedClosures =
+    overrideHours.temporaryClosures !== undefined
+      ? sanitizeClosureList(overrideHours.temporaryClosures) || []
+      : base.temporaryClosures;
+
   return {
     monThuOpen: pickStr('monThuOpen', base.monThuOpen),
     monThuClose: pickStr('monThuClose', base.monThuClose),
     monThuClosed: pickBool('monThuClosed', Boolean(base.monThuClosed)),
     fridayOpen: pickStr('fridayOpen', base.fridayOpen),
     fridayClose: pickStr('fridayClose', base.fridayClose),
-    fridayBreakStart: pickStr('fridayBreakStart', base.fridayBreakStart || ''),
-    fridayBreakEnd: pickStr('fridayBreakEnd', base.fridayBreakEnd || ''),
+    fridayBreakStart: pickNullableStr('fridayBreakStart', base.fridayBreakStart ?? ''),
+    fridayBreakEnd: pickNullableStr('fridayBreakEnd', base.fridayBreakEnd ?? ''),
     fridayClosed: pickBool('fridayClosed', Boolean(base.fridayClosed)),
     satSunOpen: pickStr('satSunOpen', base.satSunOpen),
     satSunClose: pickStr('satSunClose', base.satSunClose),
     satSunClosed: pickBool('satSunClosed', Boolean(base.satSunClosed)),
+    ...(mergedWeekly ? { weeklyHours: mergedWeekly } : {}),
+    ...(mergedBreaks !== undefined ? { breaks: mergedBreaks } : {}),
+    ...(mergedClosures !== undefined ? { temporaryClosures: mergedClosures } : {}),
   };
 }
 
@@ -5510,6 +5815,15 @@ function resolveCloseMinutes(
   return rawClose;
 }
 
+interface ScheduleBlockedWindow {
+  label: string;
+  startMins: number;
+  endMins: number;
+  startText: string;
+  endText: string;
+  isClosure: boolean;
+}
+
 function getScheduleForDate(
   hours: SalonOperatingHours,
   dateStr: string
@@ -5520,7 +5834,18 @@ function getScheduleForDate(
   closeMins: number;
   breakStartMins?: number;
   breakEndMins?: number;
+  blockedWindows: ScheduleBlockedWindow[];
+  activeBreaks: Array<{ label: string; start: string; end: string }>;
+  temporaryClosures: Array<{
+    reason: string;
+    fullDay: boolean;
+    startDate: string;
+    endDate: string;
+    startTime?: string;
+    endTime?: string;
+  }>;
   closedReason?: string;
+  closureType?: 'WEEKLY_CLOSED' | 'TEMPORARY_CLOSURE' | 'UNCONFIGURED';
   fridayBreakText?: string;
 } {
   const parts = dateStr.split('-').map((n) => parseInt(n, 10));
@@ -5530,84 +5855,194 @@ function getScheduleForDate(
       dayName: 'Invalid Date',
       openMins: 0,
       closeMins: 0,
+      blockedWindows: [],
+      activeBreaks: [],
+      temporaryClosures: [],
       closedReason: 'Invalid date selected.',
+      closureType: 'UNCONFIGURED',
     };
   }
   const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2], 12, 0, 0));
   const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   const dow = dt.getUTCDay();
+  const dayKey = WEEKDAY_KEYS[dow];
   const dayName = dayNames[dow];
 
-  if (dow === 5) {
-    if (hours.fridayClosed) {
-      return {
-        isOpen: false,
-        dayName,
-        openMins: 0,
-        closeMins: 0,
-        closedReason: 'Salon is closed on Friday.',
-      };
-    }
-    const rawOpen = parseTimeSlotToMinutes(hours.fridayOpen || '');
-    const rawClose = parseTimeSlotToMinutes(hours.fridayClose || '');
-    const openMins = rawOpen >= 0 ? rawOpen : 660;
-    const closeMins = resolveCloseMinutes(rawClose, openMins, 1380);
-    const bStart = parseTimeSlotToMinutes(hours.fridayBreakStart || '');
-    const bEnd = parseTimeSlotToMinutes(hours.fridayBreakEnd || '');
-    return {
-      isOpen: closeMins > openMins,
-      dayName,
-      openMins,
-      closeMins,
-      breakStartMins: bStart >= 0 ? bStart : undefined,
-      breakEndMins: bEnd > bStart ? bEnd : undefined,
-      fridayBreakText:
-        bStart >= 0 && bEnd > bStart && hours.fridayBreakStart && hours.fridayBreakEnd
-          ? `Friday Prayer Break: ${hours.fridayBreakStart} – ${hours.fridayBreakEnd}`
-          : undefined,
-    };
-  }
-
-  if (dow === 0 || dow === 6) {
-    if (hours.satSunClosed) {
-      return {
-        isOpen: false,
-        dayName,
-        openMins: 0,
-        closeMins: 0,
-        closedReason: `Salon is closed on ${dayName}.`,
-      };
-    }
-    const rawOpen = parseTimeSlotToMinutes(hours.satSunOpen || '');
-    const rawClose = parseTimeSlotToMinutes(hours.satSunClose || '');
-    const openMins = rawOpen >= 0 ? rawOpen : 630;
-    const closeMins = resolveCloseMinutes(rawClose, openMins, 1380);
-    return {
-      isOpen: closeMins > openMins,
-      dayName,
-      openMins,
-      closeMins,
-    };
-  }
-
-  if (hours.monThuClosed) {
+  // 1. Check temporary salon closures (full-day, multi-day, or partial-day).
+  const matchingClosures = (hours.temporaryClosures || []).filter(
+    (cls) => cls.startDate <= dateStr && dateStr <= cls.endDate
+  );
+  const fullDayClosure = matchingClosures.find((cls) => cls.fullDay);
+  if (fullDayClosure) {
     return {
       isOpen: false,
       dayName,
       openMins: 0,
       closeMins: 0,
-      closedReason: `Salon is closed on ${dayName}.`,
+      blockedWindows: [],
+      activeBreaks: [],
+      temporaryClosures: matchingClosures.map((c) => ({
+        reason: c.reason,
+        fullDay: c.fullDay,
+        startDate: c.startDate,
+        endDate: c.endDate,
+        startTime: c.startTime,
+        endTime: c.endTime,
+      })),
+      closedReason: `Salon is temporarily closed (${fullDayClosure.reason}).`,
+      closureType: 'TEMPORARY_CLOSURE',
     };
   }
-  const rawOpen = parseTimeSlotToMinutes(hours.monThuOpen || '');
-  const rawClose = parseTimeSlotToMinutes(hours.monThuClose || '');
-  const openMins = rawOpen >= 0 ? rawOpen : 660;
-  const closeMins = resolveCloseMinutes(rawClose, openMins, 1320);
+
+  // 2. Resolve open/close/closed using independent weeklyHours[dayKey] first, then legacy group fields.
+  const dayOverride = hours.weeklyHours?.[dayKey];
+  let isClosed = false;
+  let openText = '';
+  let closeText = '';
+  let defaultOpen = 660;
+  let defaultClose = 1320;
+
+  if (dayOverride) {
+    isClosed = Boolean(dayOverride.closed);
+    openText = dayOverride.open || '';
+    closeText = dayOverride.close || '';
+    defaultOpen = dow === 0 || dow === 6 ? 630 : 660;
+    defaultClose = dow === 5 || dow === 0 || dow === 6 ? 1380 : 1320;
+  } else if (dow === 5) {
+    isClosed = Boolean(hours.fridayClosed);
+    openText = hours.fridayOpen || '';
+    closeText = hours.fridayClose || '';
+    defaultOpen = 660;
+    defaultClose = 1380;
+  } else if (dow === 0 || dow === 6) {
+    isClosed = Boolean(hours.satSunClosed);
+    openText = hours.satSunOpen || '';
+    closeText = hours.satSunClose || '';
+    defaultOpen = 630;
+    defaultClose = 1380;
+  } else {
+    isClosed = Boolean(hours.monThuClosed);
+    openText = hours.monThuOpen || '';
+    closeText = hours.monThuClose || '';
+    defaultOpen = 660;
+    defaultClose = 1320;
+  }
+
+  if (isClosed) {
+    return {
+      isOpen: false,
+      dayName,
+      openMins: 0,
+      closeMins: 0,
+      blockedWindows: [],
+      activeBreaks: [],
+      temporaryClosures: [],
+      closedReason: `Salon is closed on ${dayName}.`,
+      closureType: 'WEEKLY_CLOSED',
+    };
+  }
+
+  const rawOpen = parseTimeSlotToMinutes(openText);
+  const rawClose = parseTimeSlotToMinutes(closeText);
+  const openMins = rawOpen >= 0 ? rawOpen : defaultOpen;
+  const closeMins = resolveCloseMinutes(rawClose, openMins, defaultClose);
+
+  // 3. Collect all salon-wide break windows active on this weekday.
+  const blockedWindows: ScheduleBlockedWindow[] = [];
+  const activeBreaks: Array<{ label: string; start: string; end: string }> = [];
+
+  const pushWindow = (
+    label: string,
+    startText: string,
+    endText: string,
+    isClosure: boolean
+  ) => {
+    const rawStart = parseTimeSlotToMinutes(startText);
+    const rawEnd = parseTimeSlotToMinutes(endText);
+    if (rawStart < 0 || rawEnd < 0 || rawStart === rawEnd) return;
+    let startMins = rawStart;
+    let endMins = rawEnd;
+    if (closeMins > 1440 && startMins < openMins && endMins <= closeMins - 1440) {
+      startMins += 1440;
+      endMins += 1440;
+    } else if (endMins < startMins) {
+      endMins += 1440;
+    }
+    if (endMins <= startMins) return;
+    blockedWindows.push({
+      label,
+      startMins,
+      endMins,
+      startText,
+      endText,
+      isClosure,
+    });
+    if (!isClosure) {
+      activeBreaks.push({ label, start: startText, end: endText });
+    }
+  };
+
+  // Legacy Friday prayer break (preserved unless cleared to empty string).
+  let breakStartMins: number | undefined;
+  let breakEndMins: number | undefined;
+  let fridayBreakText: string | undefined;
+  if (dow === 5 && hours.fridayBreakStart && hours.fridayBreakEnd) {
+    const bStart = parseTimeSlotToMinutes(hours.fridayBreakStart);
+    const bEnd = parseTimeSlotToMinutes(hours.fridayBreakEnd);
+    if (bStart >= 0 && bEnd > bStart) {
+      breakStartMins = bStart;
+      breakEndMins = bEnd;
+      fridayBreakText = `Friday Prayer Break: ${hours.fridayBreakStart} – ${hours.fridayBreakEnd}`;
+      pushWindow('Friday Prayer Break', hours.fridayBreakStart, hours.fridayBreakEnd, false);
+    }
+  }
+
+  // Additional multiple breaks (prayer, lunch, custom).
+  for (const brk of hours.breaks || []) {
+    if (brk.enabled === false) continue;
+    if (Array.isArray(brk.days) && brk.days.length > 0 && !brk.days.includes(dayKey)) {
+      continue;
+    }
+    const alreadyAddedSameWindow = activeBreaks.some(
+      (existing) =>
+        parseTimeSlotToMinutes(existing.start) === parseTimeSlotToMinutes(brk.start) &&
+        parseTimeSlotToMinutes(existing.end) === parseTimeSlotToMinutes(brk.end)
+    );
+    if (!alreadyAddedSameWindow) {
+      pushWindow(brk.label || 'Salon Break', brk.start, brk.end, false);
+    }
+  }
+
+  // Partial-day temporary salon closures.
+  for (const cls of matchingClosures) {
+    if (!cls.fullDay && cls.startTime && cls.endTime) {
+      pushWindow(
+        `Temporary closure: ${cls.reason}`,
+        cls.startTime,
+        cls.endTime,
+        true
+      );
+    }
+  }
+
   return {
     isOpen: closeMins > openMins,
     dayName,
     openMins,
     closeMins,
+    breakStartMins,
+    breakEndMins,
+    blockedWindows,
+    activeBreaks,
+    temporaryClosures: matchingClosures.map((c) => ({
+      reason: c.reason,
+      fullDay: c.fullDay,
+      startDate: c.startDate,
+      endDate: c.endDate,
+      startTime: c.startTime,
+      endTime: c.endTime,
+    })),
+    fridayBreakText,
   };
 }
 
@@ -6305,6 +6740,18 @@ function hasConfiguredOperatingHoursForDate(
   if (parts.length !== 3 || parts.some(Number.isNaN)) return true;
 
   const day = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2], 12)).getUTCDay();
+  const dayKey = WEEKDAY_KEYS[day];
+  const weekly = operatingHours.weeklyHours as Record<string, unknown> | undefined;
+  const dayOverride = weekly && typeof weekly === 'object' ? (weekly[dayKey] as Record<string, unknown> | undefined) : undefined;
+  if (dayOverride && typeof dayOverride === 'object') {
+    if (dayOverride.closed === true) return true;
+    if (typeof dayOverride.open !== 'string' || typeof dayOverride.close !== 'string') return false;
+    const openMinutes = parseTimeSlotToMinutes(dayOverride.open);
+    const rawClose = parseTimeSlotToMinutes(dayOverride.close);
+    const closeMinutes = openMinutes >= 0 ? resolveCloseMinutes(rawClose, openMinutes, -1) : -1;
+    return openMinutes >= 0 && closeMinutes > openMinutes;
+  }
+
   const [openKey, closeKey, closedKey] =
     day === 5
       ? ['fridayOpen', 'fridayClose', 'fridayClosed']
@@ -6317,7 +6764,8 @@ function hasConfiguredOperatingHoursForDate(
   const close = operatingHours[closeKey];
   if (typeof open !== 'string' || typeof close !== 'string') return false;
   const openMinutes = parseTimeSlotToMinutes(open);
-  const closeMinutes = parseTimeSlotToMinutes(close);
+  const rawClose = parseTimeSlotToMinutes(close);
+  const closeMinutes = openMinutes >= 0 ? resolveCloseMinutes(rawClose, openMinutes, -1) : -1;
   return openMinutes >= 0 && closeMinutes > openMinutes;
 }
 
@@ -6387,6 +6835,7 @@ function evaluateAvailabilityFromSnapshot(input: {
       dayName: schedule.dayName,
       isOpen: false,
       closedReason: 'Salon opening hours are not configured for this date.',
+      closureType: 'UNCONFIGURED',
       totalDurationMins: durationMins,
       slots: [],
       barbers,
@@ -6400,6 +6849,8 @@ function evaluateAvailabilityFromSnapshot(input: {
       dayName: schedule.dayName,
       isOpen: false,
       closedReason: schedule.closedReason || 'Salon is closed on this date.',
+      closureType: schedule.closureType,
+      temporaryClosures: schedule.temporaryClosures.length > 0 ? schedule.temporaryClosures : undefined,
       totalDurationMins: durationMins,
       slots: [],
       barbers,
@@ -6418,10 +6869,9 @@ function evaluateAvailabilityFromSnapshot(input: {
       continue;
     }
     if (
-      schedule.breakStartMins !== undefined &&
-      schedule.breakEndMins !== undefined &&
-      start < schedule.breakEndMins &&
-      end > schedule.breakStartMins
+      schedule.blockedWindows.some(
+        (win) => start < win.endMins && end > win.startMins
+      )
     ) {
       continue;
     }
@@ -6551,6 +7001,8 @@ function evaluateAvailabilityFromSnapshot(input: {
     dayName: schedule.dayName,
     isOpen: true,
     fridayBreakText: schedule.fridayBreakText,
+    activeBreaks: schedule.activeBreaks.length > 0 ? schedule.activeBreaks : undefined,
+    temporaryClosures: schedule.temporaryClosures.length > 0 ? schedule.temporaryClosures : undefined,
     totalDurationMins: durationMins,
     slots,
     barbers,
@@ -7539,6 +7991,275 @@ export async function rescheduleBookingByAccessToken(
   persistStore(tokenRec.salonId);
   return { statusCode: 200, ok: true, booking: (await getBookingByAccessToken(rawToken)) || undefined };
 }
+
+function formatIsoDateTimeInZone(
+  iso: string,
+  timezoneIana: string,
+  fallbackOffsetHours = 5
+): { appointmentDate: string; timeSlot: string } {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return { appointmentDate: '', timeSlot: '' };
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: timezoneIana || 'UTC',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    }).formatToParts(new Date(ms));
+    const get = (type: string) => parts.find((p) => p.type === type)?.value || '';
+    return {
+      appointmentDate: `${get('year')}-${get('month')}-${get('day')}`,
+      timeSlot: `${get('hour')}:${get('minute')} ${get('dayPeriod')}`,
+    };
+  } catch {
+    const shifted = new Date(ms + fallbackOffsetHours * 3600000);
+    const yyyy = shifted.getUTCFullYear();
+    const mm = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(shifted.getUTCDate()).padStart(2, '0');
+    const mins = shifted.getUTCHours() * 60 + shifted.getUTCMinutes();
+    return {
+      appointmentDate: `${yyyy}-${mm}-${dd}`,
+      timeSlot: formatMinutesToTimeSlot(mins),
+    };
+  }
+}
+
+/**
+ * Returns appointments strictly for a verified customer identity (signed salon-scoped token/cookie).
+ * Never accepts raw phone numbers or arbitrary client IDs from unverified callers.
+ */
+export async function getVerifiedClientAppointments(
+  salonId: string,
+  verifiedClientId: string
+): Promise<MyAppointmentsResponse> {
+  if (!salonId || !verifiedClientId) {
+    return { ok: true, authenticated: false, appointments: [] };
+  }
+  const settings = ensureSalonExists(salonId);
+
+  if (isPostgresConfigured()) {
+    const pgResult = await listBookingsForVerifiedClientFromPostgres({
+      salonId,
+      clientId: verifiedClientId,
+      buildAccessToken: (publicCode) => {
+        const rawToken = generateBookingManagementToken(publicCode);
+        const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+        return { rawToken, tokenHash };
+      },
+    });
+    if (!pgResult) {
+      return { ok: true, authenticated: false, appointments: [] };
+    }
+    const appointments: MyAppointmentSummary[] = pgResult.bookings.map((bk) => {
+      const local = formatIsoDateTimeInZone(
+        bk.startsAtIso,
+        pgResult.timezoneIana,
+        bk.timezoneOffsetHours
+      );
+      const canManage = bk.status === 'CONFIRMED' && Boolean(bk.rawAccessToken);
+      return {
+        bookingId: bk.id,
+        bookingRef: bk.bookingRef || bk.id,
+        status: bk.status,
+        appointmentDate: local.appointmentDate,
+        timeSlot: local.timeSlot,
+        startsAtIso: bk.startsAtIso,
+        barberName: bk.stylistName,
+        service: Array.isArray(bk.servicesSnapshot)
+          ? bk.servicesSnapshot.map((s) => s.name).join(' + ')
+          : 'Salon service',
+        durationMins: Number(bk.totalDurationMins || 35),
+        totalPrice: Number(bk.totalPrice || 0),
+        currencySymbol: bk.currencySymbol || settings.currencySymbol,
+        bookingManagementPath: bk.rawAccessToken ? `/b/${bk.rawAccessToken}` : null,
+        canManage,
+      };
+    });
+    return {
+      ok: true,
+      authenticated: true,
+      clientName: pgResult.clientName,
+      maskedPhone: maskPhoneNumber(pgResult.clientPhone),
+      appointments,
+    };
+  }
+
+  const store = ensureStoreLoaded();
+  const client = store.clients.find((c) => c.salonId === salonId && c.id === verifiedClientId);
+  if (!client) {
+    return { ok: true, authenticated: false, appointments: [] };
+  }
+  const clientBookings = store.appointments
+    .filter((a) => a.salonId === salonId && a.clientId === verifiedClientId)
+    .sort((a, b) => Date.parse(b.scheduledForIso || '') - Date.parse(a.scheduledForIso || ''))
+    .slice(0, 25);
+
+  const appointments: MyAppointmentSummary[] = clientBookings.map((a) => {
+    const canManage = a.status === 'CONFIRMED';
+    const rawToken = canManage
+      ? findRawAccessTokenForBooking(
+          a.id,
+          salonId,
+          (a.scheduledEndMs || Date.now()) + 7 * 86400000
+        )
+      : null;
+    const local = formatIsoDateTimeInZone(
+      a.scheduledForIso,
+      settings.timezoneIana || 'Asia/Karachi',
+      settings.timezoneOffsetHours
+    );
+    return {
+      bookingId: a.id,
+      bookingRef: a.id,
+      status: a.status,
+      appointmentDate: a.appointmentDate || local.appointmentDate,
+      timeSlot: a.timeSlot || local.timeSlot,
+      startsAtIso: a.scheduledForIso,
+      barberName: a.barberName,
+      service: a.service,
+      durationMins: Number(a.durationMins || 35),
+      totalPrice: Number(a.price || 0),
+      currencySymbol: settings.currencySymbol,
+      bookingManagementPath: rawToken ? `/b/${rawToken}` : null,
+      canManage,
+    };
+  });
+  persistStore(salonId);
+
+  return {
+    ok: true,
+    authenticated: true,
+    clientName: client.name,
+    maskedPhone: maskPhoneNumber(client.phone),
+    appointments,
+  };
+}
+
+/**
+ * Returns persisted booking changes (CREATED, RESCHEDULED, CANCELED) from the previous
+ * windowMinutes (default 30) strictly for the authenticated salon.
+ */
+export async function listRecentOffHoursAnnouncements(
+  salonId: string,
+  actor: PgActorContext,
+  windowMinutes = 30
+): Promise<OffHoursAnnouncementsResponse> {
+  const normalizedActor = validatePgActorContext(actor);
+  if (normalizedActor.role === 'PUBLIC_FLOW' || normalizedActor.role === 'AGENT') {
+    throw new PgContextError(
+      'PRIVILEGE_ESCALATION',
+      `${normalizedActor.role} cannot read salon off-hours announcements.`
+    );
+  }
+  if (normalizedActor.role === 'SALON_OWNER' && normalizedActor.salonId !== salonId) {
+    throw new PgContextError(
+      'FORBIDDEN_TENANT',
+      `SALON_OWNER (${normalizedActor.salonId}) cannot read announcements for salon ${salonId}.`
+    );
+  }
+
+  const clampedWindowMins = clampInteger(windowMinutes, 1, 180, 30);
+  const sinceIso = new Date(Date.now() - clampedWindowMins * 60000).toISOString();
+  const settings = ensureSalonExists(salonId);
+  const fallbackLang = sanitizeClientLang(settings.defaultLang, 'en');
+
+  if (isPostgresConfigured()) {
+    const pgResult = await listRecentOffHoursAuditEventsFromPostgres(salonId, sinceIso, actor);
+    if (!pgResult) {
+      return {
+        ok: true,
+        salonId,
+        windowMinutes: clampedWindowMins,
+        timezoneIana: settings.timezoneIana || 'Asia/Karachi',
+        defaultLang: fallbackLang,
+        events: [],
+      };
+    }
+    const events: OffHoursAnnouncementEvent[] = pgResult.events.map((ev) => {
+      const local = formatIsoDateTimeInZone(
+        ev.startsAtIso,
+        pgResult.timezoneIana,
+        ev.timezoneOffsetHours
+      );
+      return {
+        id: ev.id,
+        bookingId: ev.bookingId,
+        bookingRef: ev.bookingRef,
+        action: ev.action,
+        actorType: ev.actorType,
+        clientName: ev.clientName,
+        barberName: ev.stylistName,
+        serviceText: ev.servicesSnapshot.map((s) => s.name).join(' + ') || 'Salon service',
+        appointmentDate: local.appointmentDate,
+        timeSlot: local.timeSlot,
+        createdAt: ev.createdAt,
+        note: ev.note,
+      };
+    });
+    return {
+      ok: true,
+      salonId,
+      windowMinutes: clampedWindowMins,
+      timezoneIana: pgResult.timezoneIana,
+      defaultLang: sanitizeClientLang(pgResult.defaultLang, fallbackLang),
+      events,
+    };
+  }
+
+  const store = ensureStoreLoaded();
+  const sinceMs = Date.parse(sinceIso);
+  const apptById = new Map(
+    store.appointments.filter((a) => a.salonId === salonId).map((a) => [a.id, a])
+  );
+  const events: OffHoursAnnouncementEvent[] = (store.bookingAuditLog || [])
+    .filter((entry) => {
+      if (entry.salonId !== salonId) return false;
+      if (entry.action !== 'CREATED' && entry.action !== 'RESCHEDULED' && entry.action !== 'CANCELED') {
+        return false;
+      }
+      const createdMs = Date.parse(entry.createdAt);
+      return Number.isFinite(createdMs) && createdMs >= sinceMs;
+    })
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+    .slice(0, 50)
+    .map((entry) => {
+      const appt = apptById.get(entry.bookingId);
+      const local = appt?.scheduledForIso
+        ? formatIsoDateTimeInZone(
+            appt.scheduledForIso,
+            settings.timezoneIana || 'Asia/Karachi',
+            settings.timezoneOffsetHours
+          )
+        : { appointmentDate: '', timeSlot: '' };
+      return {
+        id: entry.id,
+        bookingId: entry.bookingId,
+        bookingRef: appt?.id || entry.bookingId,
+        action: entry.action as 'CREATED' | 'RESCHEDULED' | 'CANCELED',
+        actorType: entry.actorType,
+        clientName: appt?.clientName || 'Guest',
+        barberName: appt?.barberName || 'Stylist',
+        serviceText: appt?.service || 'Salon service',
+        appointmentDate: appt?.appointmentDate || local.appointmentDate,
+        timeSlot: appt?.timeSlot || local.timeSlot,
+        createdAt: entry.createdAt,
+        note: entry.note,
+      };
+    });
+
+  return {
+    ok: true,
+    salonId,
+    windowMinutes: clampedWindowMins,
+    timezoneIana: settings.timezoneIana || 'Asia/Karachi',
+    defaultLang: fallbackLang,
+    events,
+  };
+}
+
 
 export async function cancelBookingByAccessToken(
   rawToken: string,
