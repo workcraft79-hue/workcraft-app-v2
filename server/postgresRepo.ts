@@ -692,7 +692,8 @@ export async function persistPostgresSnapshotMirror(
     googleReviewUrl?: string;
     operatingHours?: Record<string, unknown>;
   },
-  actor: PgActorContext
+  actor: PgActorContext,
+  options?: { strict?: boolean }
 ): Promise<void> {
   const normalizedActor = validatePgActorContext(actor);
   if (normalizedActor.role === 'PUBLIC_FLOW') {
@@ -932,7 +933,7 @@ export async function persistPostgresSnapshotMirror(
       'Postgres salon sync failed (verify migration 003_reconcile_authoritative_schema.sql is applied):',
       err
     );
-    if (isProductionEnv()) {
+    if (isProductionEnv() || options?.strict) {
       throw err;
     }
   }
@@ -3061,6 +3062,181 @@ export async function listSalonBookingsFromPostgres(
   });
 }
 
+export interface PgOffHoursAuditEventRow {
+  id: string;
+  bookingId: string;
+  bookingRef: string;
+  action: 'CREATED' | 'RESCHEDULED' | 'CANCELED';
+  actorType: 'CUSTOMER' | 'OWNER' | 'SYSTEM';
+  clientName: string;
+  stylistName: string;
+  servicesSnapshot: Array<{ name: string; price?: number; durationMins?: number }>;
+  startsAtIso: string;
+  timezoneOffsetHours: number;
+  note: string;
+  createdAt: string;
+}
+
+export async function listBookingsForVerifiedClientFromPostgres(params: {
+  salonId: string;
+  clientId: string;
+  buildAccessToken: (publicCode: string) => { rawToken: string; tokenHash: string };
+}): Promise<{
+  publicCode: string;
+  clientName: string;
+  clientPhone: string;
+  timezoneIana: string;
+  bookings: Array<PgBookingRecord & { rawAccessToken: string | null }>;
+} | null> {
+  const pool = getPgPool();
+  if (!pool) return null;
+
+  return await withPgTransaction(createPublicFlowSalonActor(params.salonId), async (client) => {
+    const salonRes = await client.query<{
+      id: string;
+      public_code: string | null;
+      timezone_iana: string | null;
+    }>(
+      `SELECT id, public_code, timezone_iana FROM salons WHERE id = $1 LIMIT 1`,
+      [params.salonId]
+    );
+    if (salonRes.rows.length === 0) return null;
+    const publicCode = salonRes.rows[0].public_code || '';
+    const timezoneIana = salonRes.rows[0].timezone_iana || 'Asia/Karachi';
+
+    const clientRes = await client.query<{
+      id: string;
+      name: string;
+      phone: string;
+    }>(
+      `SELECT id, name, COALESCE(NULLIF(phone_e164, ''), phone) AS phone
+       FROM clients
+       WHERE salon_id = $1 AND id = $2
+       LIMIT 1`,
+      [params.salonId, params.clientId]
+    );
+    if (clientRes.rows.length === 0) return null;
+
+    const bkRes = await client.query<RawJoinedBookingRow>(
+      `${JOINED_BOOKING_SELECT}
+       WHERE b.salon_id = $1 AND b.client_id = $2
+       ORDER BY b.starts_at DESC
+       LIMIT 25`,
+      [params.salonId, params.clientId]
+    );
+
+    const bookings: Array<PgBookingRecord & { rawAccessToken: string | null }> = [];
+    for (const row of bkRes.rows) {
+      const mapped = mapRawBookingRow(row);
+      const canManage = mapped.status === 'CONFIRMED' && Boolean(publicCode);
+      let rawAccessToken: string | null = null;
+      if (canManage) {
+        const { rawToken, tokenHash } = params.buildAccessToken(publicCode);
+        const endsMs = Date.parse(mapped.endsAtIso);
+        const expiresAtIso = new Date(
+          Math.max(Date.now() + 7 * 86400000, (Number.isFinite(endsMs) ? endsMs : Date.now()) + 7 * 86400000)
+        ).toISOString();
+        await client.query(
+          `INSERT INTO booking_access_tokens (token_hash, booking_id, salon_id, expires_at)
+           VALUES ($1, $2, $3, $4::timestamptz)`,
+          [tokenHash, mapped.id, params.salonId, expiresAtIso]
+        );
+        rawAccessToken = rawToken;
+      }
+      bookings.push({ ...mapped, rawAccessToken });
+    }
+
+    return {
+      publicCode,
+      clientName: clientRes.rows[0].name,
+      clientPhone: clientRes.rows[0].phone,
+      timezoneIana,
+      bookings,
+    };
+  });
+}
+
+export async function listRecentOffHoursAuditEventsFromPostgres(
+  salonId: string,
+  sinceIso: string,
+  actor: PgActorContext
+): Promise<{
+  timezoneIana: string;
+  defaultLang: string;
+  events: PgOffHoursAuditEventRow[];
+} | null> {
+  assertOwnerOrFounderActor(actor, salonId, 'listRecentOffHoursAuditEvents');
+  const pool = getPgPool();
+  if (!pool) return null;
+
+  return await withPgTransaction(actor, async (client) => {
+    const salonRes = await client.query<{
+      timezone_iana: string | null;
+      default_lang: string | null;
+    }>(
+      `SELECT timezone_iana, default_lang
+       FROM salons
+       WHERE id = $1
+       LIMIT 1`,
+      [salonId]
+    );
+    if (salonRes.rows.length === 0) return null;
+
+    const res = await client.query<{
+      id: string;
+      booking_id: string;
+      booking_ref: string;
+      action: 'CREATED' | 'RESCHEDULED' | 'CANCELED';
+      actor_type: 'CUSTOMER' | 'OWNER' | 'SYSTEM';
+      client_name: string;
+      stylist_name: string;
+      services_snapshot: Array<{ name: string; price?: number; durationMins?: number }> | null;
+      starts_at: string | Date;
+      timezone_offset_hours: string | number | null;
+      new_state: Record<string, unknown> | null;
+      created_at: string | Date;
+    }>(
+      `SELECT bal.id, bal.booking_id, b.booking_ref, bal.action, bal.actor_type,
+              c.name AS client_name, st.name AS stylist_name,
+              b.services_snapshot, b.starts_at, s.timezone_offset_hours,
+              bal.new_state, bal.created_at
+       FROM booking_audit_log bal
+       JOIN bookings b ON b.id = bal.booking_id AND b.salon_id = bal.salon_id
+       JOIN salons s ON s.id = bal.salon_id
+       JOIN clients c ON c.id = b.client_id
+       JOIN stylists st ON st.id = b.stylist_id
+       WHERE bal.salon_id = $1
+         AND bal.action IN ('CREATED', 'RESCHEDULED', 'CANCELED')
+         AND bal.created_at >= $2::timestamptz
+       ORDER BY bal.created_at ASC
+       LIMIT 50`,
+      [salonId, sinceIso]
+    );
+
+    return {
+      timezoneIana: salonRes.rows[0].timezone_iana || 'Asia/Karachi',
+      defaultLang: salonRes.rows[0].default_lang || 'en',
+      events: res.rows.map((r) => ({
+        id: r.id,
+        bookingId: r.booking_id,
+        bookingRef: r.booking_ref || r.booking_id,
+        action: r.action,
+        actorType: r.actor_type,
+        clientName: r.client_name || 'Guest',
+        stylistName: r.stylist_name || 'Stylist',
+        servicesSnapshot: Array.isArray(r.services_snapshot) ? r.services_snapshot : [],
+        startsAtIso: toIsoString(r.starts_at),
+        timezoneOffsetHours: Number(r.timezone_offset_hours ?? 5),
+        note:
+          typeof r.new_state?.summary === 'string'
+            ? r.new_state.summary
+            : `${r.action} (${r.actor_type})`,
+        createdAt: toIsoString(r.created_at),
+      })),
+    };
+  });
+}
+
 export async function listSalonBookingHistoryFromPostgres(
   salonId: string,
   actor: PgActorContext,
@@ -4484,4 +4660,55 @@ export async function findStylistIdByNameInPostgres(
       return hit ? hit.id : null;
     }
   );
+}
+
+export interface PgQrRegistrationRecord {
+  id: string;
+  name: string;
+  phone: string;
+  registeredAt: string;
+  publicCode: string;
+}
+
+export async function listRecentQrRegistrationsFromPostgres(
+  salonId: string,
+  actor: PgActorContext,
+  limit = 50
+): Promise<PgQrRegistrationRecord[] | null> {
+  assertOwnerOrFounderActor(actor, salonId, 'listRecentQrRegistrationsFromPostgres');
+  const pool = getPgPool();
+  if (!pool) return null;
+
+  const safeLimit = Math.max(1, Math.min(100, Math.round(limit)));
+  return withPgTransaction(actor, async (client) => {
+    const res = await client.query<{
+      id: string;
+      name: string | null;
+      phone: string | null;
+      phone_e164: string | null;
+      public_qr_registered_at: Date | string;
+      public_code: string;
+    }>(
+      `SELECT c.id,
+              c.name,
+              c.phone,
+              c.phone_e164,
+              c.public_qr_registered_at,
+              s.public_code
+         FROM public.clients c
+         JOIN public.salons s ON s.id = c.salon_id
+        WHERE c.salon_id = $1
+          AND c.public_qr_registered_at IS NOT NULL
+        ORDER BY c.public_qr_registered_at DESC
+        LIMIT $2`,
+      [salonId, safeLimit]
+    );
+    return res.rows.map((row) => ({
+      id: row.id,
+      name: String(row.name || 'Customer'),
+      phone: String(row.phone_e164 || row.phone || ''),
+      registeredAt: toIsoString(row.public_qr_registered_at),
+      publicCode: String(row.public_code || ''),
+    }));
+  });
 }
