@@ -7600,6 +7600,27 @@ export async function createCustomerFlowBooking(
       };
     }
 
+    // PostgreSQL is authoritative for customer identity. Use its client ID in
+    // the in-memory mirror and recognition token so My Appointments queries the
+    // same client row that owns this booking.
+    if (pgCheck.clientId) {
+      clientId = pgCheck.clientId;
+      const authoritativeClient = upsertClientProfile(salonId, {
+        phone: cleanPhone,
+        name: finalClientName,
+        preferredLanguage: input.preferredLanguage || savedClient.preferredLanguage || 'en',
+        marketingOptIn: savedClient.marketingOptIn,
+        forcedClientId: clientId,
+      });
+      authoritativeClient.totalVisits = Math.max(
+        Number(authoritativeClient.totalVisits || 0),
+        Number(savedClient.totalVisits || 0)
+      );
+      authoritativeClient.lastServiceIds = selectedServices.map((s) => s.id || s.name);
+      authoritativeClient.lastBarberName = matchedBarber.name;
+    }
+    newAppointment.clientId = clientId;
+
     store.appointments.unshift(newAppointment);
     store.bookingAccessTokens[tokenHash] = {
       bookingId: apptId,
