@@ -1125,7 +1125,18 @@ export const CustomerBookingFlow: React.FC<CustomerBookingFlowProps> = ({
     setMyApptsError(null);
     try {
       const params = new URLSearchParams();
-      if (cToken) params.set('c', cToken);
+      let returningToken = cToken;
+
+      if (!returningToken && personalShareUrl) {
+        try {
+          returningToken =
+            new URL(personalShareUrl, window.location.origin).searchParams.get('c') || '';
+        } catch {
+          returningToken = '';
+        }
+      }
+
+      if (returningToken) params.set('c', returningToken);
       const query = params.toString() ? `?${params.toString()}` : '';
       const res = await fetch(
         `/api/public/salons/${encodeURIComponent(effectiveSalonCode)}/my-appointments${query}`,
