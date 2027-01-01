@@ -7491,8 +7491,9 @@ export async function createCustomerFlowBooking(
     : `BK-WEB-${Date.now().toString().slice(-4)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
 
   let clientId = existingClient?.id || `demo-cli-${Date.now().toString(36)}`;
+  let savedClient: ConciergeClientProfile | undefined;
   if (!isDemo) {
-    const savedClient = upsertClientProfile(salonId, {
+    savedClient = upsertClientProfile(salonId, {
       phone: cleanPhone,
       name: finalClientName,
       preferredLanguage: input.preferredLanguage || existingClient?.preferredLanguage || 'en',
@@ -7608,13 +7609,13 @@ export async function createCustomerFlowBooking(
       const authoritativeClient = upsertClientProfile(salonId, {
         phone: cleanPhone,
         name: finalClientName,
-        preferredLanguage: input.preferredLanguage || savedClient.preferredLanguage || 'en',
-        marketingOptIn: savedClient.marketingOptIn,
+        preferredLanguage: input.preferredLanguage || savedClient?.preferredLanguage || 'en',
+        marketingOptIn: savedClient?.marketingOptIn,
         forcedClientId: clientId,
       });
       authoritativeClient.totalVisits = Math.max(
         Number(authoritativeClient.totalVisits || 0),
-        Number(savedClient.totalVisits || 0)
+        Number(savedClient?.totalVisits || 0)
       );
       authoritativeClient.lastServiceIds = selectedServices.map((s) => s.id || s.name);
       authoritativeClient.lastBarberName = matchedBarber.name;
