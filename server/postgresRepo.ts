@@ -1252,7 +1252,7 @@ export async function recordBookingInPostgres(params: {
   monthlyLimit: number;
   accessTokenHash: string;
   accessTokenExpiresAtIso: string;
-}): Promise<{ ok: true } | { ok: false; code: 'OVERLAP' | 'DB_UNAVAILABLE'; error: string }> {
+}): Promise<{ ok: true; clientId?: string } | { ok: false; code: 'OVERLAP' | 'DB_UNAVAILABLE'; error: string }> {
   const cleanCode = typeof params.salonPublicCode === 'string' ? params.salonPublicCode.trim() : '';
   if (!cleanCode || !cleanCode.startsWith('wc_')) {
     return {
@@ -1301,11 +1301,13 @@ export async function recordBookingInPostgres(params: {
       });
 
       if (params.idempotencyKey) {
-        const dup = await client.query(
-          `SELECT id FROM bookings WHERE salon_id = $1 AND idempotency_key = $2 LIMIT 1`,
+        const dup = await client.query<{ id: string; client_id: string }>(
+          `SELECT id, client_id FROM bookings WHERE salon_id = $1 AND idempotency_key = $2 LIMIT 1`,
           [salonId, params.idempotencyKey]
         );
-        if (dup.rows.length > 0) return { ok: true as const };
+        if (dup.rows.length > 0) {
+          return { ok: true as const, clientId: dup.rows[0].client_id };
+        }
       }
 
       const generatedClientId = `cli-${Date.now().toString(36)}-${Math.random()
@@ -1390,7 +1392,7 @@ export async function recordBookingInPostgres(params: {
         ]
       );
 
-      return { ok: true as const };
+      return { ok: true as const, clientId };
     });
   } catch (err: unknown) {
     const pgErr = err as { code?: string };
