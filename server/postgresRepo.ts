@@ -1301,12 +1301,16 @@ export async function recordBookingInPostgres(params: {
       });
 
       if (params.idempotencyKey) {
-        const dup = await client.query<{ id: string; client_id: string }>(
-          `SELECT id, client_id FROM bookings WHERE salon_id = $1 AND idempotency_key = $2 LIMIT 1`,
+        const dup = await client.query<{ id: string }>(
+          `SELECT id FROM bookings WHERE salon_id = $1 AND idempotency_key = $2 LIMIT 1`,
           [salonId, params.idempotencyKey]
         );
         if (dup.rows.length > 0) {
-          return { ok: true as const, clientId: dup.rows[0].client_id };
+          const existing = await client.query<{ client_id: string }>(
+            `SELECT client_id FROM bookings WHERE id = $1 AND salon_id = $2 LIMIT 1`,
+            [dup.rows[0].id, salonId]
+          );
+          return { ok: true as const, clientId: existing.rows[0]?.client_id };
         }
       }
 
